@@ -319,7 +319,10 @@ fn icons() -> Result<()> {
         resvg::tiny_skia::Rect::from_xywh(0.0, 0.0, tree.size().width(), tree.size().height())
             .context("svg size")?;
     // The rounded square including its outline stroke.
-    let artwork = tree.root().abs_stroke_bounding_box();
+    let artwork = tree
+        .root()
+        .abs_stroke_bounding_box()
+        .context("icon artwork is empty")?;
     ensure!(
         (artwork.width() - artwork.height()).abs() < 0.5,
         "icon artwork must be square, is {}×{}",

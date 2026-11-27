@@ -6,7 +6,7 @@ publish = false
 
 [dependencies]
 anyhow.workspace = true
-resvg = { version = "0.49", default-features = false }
+resvg = { version = "0.50", default-features = false }
 ico = "0.6"
 icns = "0.5"
 # `drive`: the debug server's protocol, and PNGs of its frames.
