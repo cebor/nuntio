@@ -1407,9 +1407,11 @@ impl WindowState {
 /// The status bar's date and time, now.
 fn datetime(config: &Config) -> String {
     // Validated when the config was loaded, so formatting can't fail.
-    chrono::Local::now()
-        .format(&config.status_bar.datetime_format)
-        .to_string()
+    jiff::fmt::strtime::format(
+        &config.status_bar.datetime_format,
+        &jiff::ZonedDateTime::now(),
+    )
+    .unwrap_or_default()
 }
 
 /// Window size for a grid of `columns`×`lines` cells plus padding and

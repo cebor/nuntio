@@ -304,8 +304,9 @@ impl StatusBar {
                 return Err(format!("`status_bar.items` lists \"{name}\" twice"));
             }
         }
-        let invalid = chrono::format::StrftimeItems::new(&self.datetime_format)
-            .any(|item| item == chrono::format::Item::Error);
+        // Errors don't depend on the time formatted, only on the format.
+        let sample = jiff::Timestamp::UNIX_EPOCH.to_zoned_datetime(jiff::tz::TimeZone::UTC);
+        let invalid = jiff::fmt::strtime::format(&self.datetime_format, &sample).is_err();
         if invalid {
             return Err(format!(
                 "`status_bar.datetime_format` is not a valid strftime format: \"{}\"",

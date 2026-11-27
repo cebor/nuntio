@@ -50,7 +50,7 @@ open.workspace = true
 gethostname.workspace = true
 percent-encoding.workspace = true
 dirs.workspace = true
-chrono.workspace = true
+jiff.workspace = true
 sysinfo.workspace = true
 starship-battery.workspace = true
 # The update check, and the debug server.

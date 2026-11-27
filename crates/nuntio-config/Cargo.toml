@@ -21,7 +21,7 @@ notify.workspace = true
 plist.workspace = true
 dirs.workspace = true
 tracing.workspace = true
-chrono.workspace = true
+jiff.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true

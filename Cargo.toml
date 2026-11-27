@@ -68,7 +68,8 @@ arboard = { version = "3", default-features = false, features = ["wayland-data-c
 # The notes app: Markdown parsing and grapheme-wise cursor movement.
 pulldown-cmark = { version = "0.13", default-features = false }
 unicode-segmentation = "1"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# The status bar's date and time: the local time zone and strftime formats.
+jiff = "1"
 sysinfo = { version = "0.40", default-features = false, features = ["system", "network"] }
 starship-battery = "0.12"
 # Process info on macOS (proc_pidinfo).
