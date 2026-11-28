@@ -1970,7 +1970,7 @@ dependencies = [
 
 [[package]]
 name = "nuntio"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "anyhow",
  "arboard",
@@ -2008,7 +2008,7 @@ dependencies = [
 
 [[package]]
 name = "nuntio-apps"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "anyhow",
  "dirs",
@@ -2023,7 +2023,7 @@ dependencies = [
 
 [[package]]
 name = "nuntio-config"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "dirs",
  "jiff",
@@ -2040,7 +2040,7 @@ dependencies = [
 
 [[package]]
 name = "nuntio-config-tui"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "anyhow",
  "dirs",
@@ -2055,7 +2055,7 @@ dependencies = [
 
 [[package]]
 name = "nuntio-render"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "bytemuck",
  "cosmic-text",
@@ -2073,7 +2073,7 @@ dependencies = [
 
 [[package]]
 name = "nuntio-term"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "alacritty_terminal",
  "base64 0.22.1",
@@ -2091,7 +2091,7 @@ dependencies = [
 
 [[package]]
 name = "nuntio-tui"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2101,7 +2101,7 @@ dependencies = [
 
 [[package]]
 name = "nuntio-wsl"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "libc",
 ]
