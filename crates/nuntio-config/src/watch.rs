@@ -334,6 +334,16 @@ mod tests {
     use super::*;
     use crate::testutil::TempDir;
 
+    /// Wait until no change was reported for half a second, dropping what
+    /// came in: FSEvents may deliver events of the setup late, and on a busy
+    /// machine later than a fixed pause. Gives up waiting after five seconds.
+    fn settle(rx: &mpsc::Receiver<()>) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while rx.recv_timeout(Duration::from_millis(500)).is_ok()
+            && std::time::Instant::now() < deadline
+        {}
+    }
+
     #[test]
     fn reports_changes_to_the_config_file_only() {
         let dir = TempDir::new("watch");
@@ -349,8 +359,7 @@ mod tests {
 
         // FSEvents may still deliver the write above, made just before the
         // watcher started.
-        std::thread::sleep(Duration::from_millis(500));
-        while rx.try_recv().is_ok() {}
+        settle(&rx);
 
         // Unrelated files and reading the config are ignored.
         std::fs::write(dir.join("other.txt"), "x").unwrap();
@@ -407,8 +416,7 @@ mod tests {
 
         // Two levels are created before the file appears.
         std::fs::create_dir_all(&dir).unwrap();
-        std::thread::sleep(Duration::from_millis(500));
-        while rx.try_recv().is_ok() {}
+        settle(&rx);
         std::fs::write(&path, "scrollback = 5").unwrap();
         let changed = rx.recv_timeout(Duration::from_secs(3));
         assert!(changed.is_ok(), "config in a new directory not noticed");
@@ -435,8 +443,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         std::thread::sleep(Duration::from_millis(500));
         std::fs::create_dir_all(&dir).unwrap();
-        std::thread::sleep(Duration::from_millis(500));
-        while rx.try_recv().is_ok() {}
+        settle(&rx);
         std::fs::write(&path, "scrollback = 5").unwrap();
         let changed = rx.recv_timeout(Duration::from_secs(3));
         assert!(
@@ -462,8 +469,7 @@ mod tests {
 
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::create_dir_all(&dir).unwrap();
-        std::thread::sleep(Duration::from_millis(500));
-        while rx.try_recv().is_ok() {}
+        settle(&rx);
         std::fs::write(&path, "scrollback = 5").unwrap();
         let changed = rx.recv_timeout(Duration::from_secs(3));
         assert!(
@@ -536,8 +542,7 @@ mod tests {
         std::fs::rename(&dir, base.join("old")).unwrap();
         std::fs::rename(&new, &dir).unwrap();
         let swapped = rx.recv_timeout(Duration::from_secs(3));
-        std::thread::sleep(Duration::from_millis(500));
-        while rx.try_recv().is_ok() {}
+        settle(&rx);
         std::fs::write(&path, "scrollback = 6").unwrap();
         let changed = rx.recv_timeout(Duration::from_secs(3));
         assert!(swapped.is_ok(), "replaced directory not noticed");
@@ -568,8 +573,7 @@ mod tests {
         std::os::unix::fs::symlink(b.join("nuntio.toml"), &tmp).unwrap();
         std::fs::rename(&tmp, &link).unwrap();
         let retargeted = rx.recv_timeout(Duration::from_secs(3));
-        std::thread::sleep(Duration::from_millis(500));
-        while rx.try_recv().is_ok() {}
+        settle(&rx);
         std::fs::write(b.join("nuntio.toml"), "scrollback = 5").unwrap();
         let changed = rx.recv_timeout(Duration::from_secs(3));
         assert!(retargeted.is_ok(), "retargeted symlink not noticed");
@@ -590,8 +594,7 @@ mod tests {
         .unwrap();
 
         std::fs::create_dir_all(&themes).unwrap();
-        std::thread::sleep(Duration::from_millis(500));
-        while rx.try_recv().is_ok() {}
+        settle(&rx);
         std::fs::write(themes.join("x.toml"), "").unwrap();
         let changed = rx.recv_timeout(Duration::from_secs(3));
         assert!(changed.is_ok(), "theme in a new directory not noticed");
@@ -617,11 +620,9 @@ mod tests {
 
         std::fs::remove_dir_all(&themes).unwrap();
         let deleted = rx.recv_timeout(Duration::from_secs(3));
-        std::thread::sleep(Duration::from_millis(500));
-        while rx.try_recv().is_ok() {}
+        settle(&rx);
         std::fs::create_dir_all(&themes).unwrap();
-        std::thread::sleep(Duration::from_millis(500));
-        while rx.try_recv().is_ok() {}
+        settle(&rx);
         std::fs::write(themes.join("x.toml"), "").unwrap();
         let changed = rx.recv_timeout(Duration::from_secs(3));
         assert!(
@@ -715,8 +716,7 @@ mod tests {
             let _ = tx.send(());
         })
         .unwrap();
-        std::thread::sleep(Duration::from_millis(500));
-        while rx.try_recv().is_ok() {}
+        settle(&rx);
 
         std::fs::write(themes.join(".x.toml.swp"), "x").unwrap();
         std::fs::write(themes.join("x.toml~"), "x").unwrap();
@@ -744,8 +744,7 @@ mod tests {
             let _ = tx.send(());
         });
         let created = watcher.is_ok();
-        std::thread::sleep(Duration::from_millis(500));
-        while rx.try_recv().is_ok() {}
+        settle(&rx);
         std::fs::write(&path, "scrollback = 5").unwrap();
         let changed = rx.recv_timeout(Duration::from_secs(3));
         std::fs::set_permissions(&themes, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -786,8 +785,7 @@ mod tests {
         std::os::unix::fs::symlink(&b, &tmp).unwrap();
         std::fs::rename(&tmp, &link).unwrap();
         let retargeted = rx.recv_timeout(Duration::from_secs(3));
-        std::thread::sleep(Duration::from_millis(500));
-        while rx.try_recv().is_ok() {}
+        settle(&rx);
         std::fs::write(b.join("config.toml"), "scrollback = 5").unwrap();
         let changed = rx.recv_timeout(Duration::from_secs(3));
         assert!(retargeted.is_ok(), "retargeted directory link not noticed");
