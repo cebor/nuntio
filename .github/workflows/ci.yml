@@ -141,9 +141,24 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - if: runner.os == 'Windows'
         run: choco install innosetup -y --no-progress
+      # On main, the packages are the dev build that dev.yml publishes. Not in
+      # release.yml's call: its ref is the tag.
+      - name: Dev build version
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          IFS=. read -r major minor patch <<< "$version"
+          echo "NUNTIO_VERSION=$major.$minor.$((patch + 1))-dev.$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
       - run: cargo xtask package
         env:
           NUNTIO_PACKAGE_STRICT: "1"
+      - if: env.NUNTIO_VERSION != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dev-${{ runner.os }}
+          path: dist/*
+          retention-days: 3
 
   site:
     runs-on: ubuntu-latest

@@ -134,6 +134,12 @@ impl Core {
         old: &Config,
         mut state: Option<&mut WindowState>,
     ) {
+        if old.updates.channel != self.config.updates.channel && self.update.checker.is_some() {
+            // Forget the other channel's find; sync_update_checker starts the check on the new one.
+            self.update.checker = None;
+            self.set_update(state.as_deref_mut(), None);
+            self.dismiss_banner(Topic::Update);
+        }
         self.sync_update_checker(state.as_deref_mut());
         if !old.updates.install && self.config.updates.install {
             self.start_install(state.as_deref_mut(), false);
@@ -170,7 +176,10 @@ impl Core {
         match (self.config.update_check(), self.update.checker.is_some()) {
             (true, false) => {
                 tracing::debug!("starting update check");
-                self.update.checker = Some(Checker::start(self.proxy.clone()));
+                self.update.checker = Some(Checker::start(
+                    self.proxy.clone(),
+                    self.config.updates.channel,
+                ));
             }
             (false, true) => {
                 // Dropping it stops the thread; forget what it found.

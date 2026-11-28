@@ -494,12 +494,25 @@ impl Default for ThemeSelection {
     }
 }
 
+/// Which builds the update check offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateChannel {
+    /// Releases only.
+    #[default]
+    Stable,
+    /// The build of the newest push to main, and newer releases.
+    Dev,
+}
+
 /// The update check and where a newer release is announced.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Updates {
     /// Look for a newer release on GitHub once a day.
     pub check: bool,
+    /// Which builds the check offers.
+    pub channel: UpdateChannel,
     /// An info banner at the bottom of the window.
     pub banner: bool,
     /// An arrow in the tab bar.
@@ -518,6 +531,7 @@ impl Default for Updates {
     fn default() -> Self {
         Self {
             check: false,
+            channel: UpdateChannel::Stable,
             banner: true,
             tab_bar: true,
             status_bar: false,

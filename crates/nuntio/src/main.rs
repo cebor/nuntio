@@ -125,7 +125,7 @@ fn parse(mut parser: lexopt::Parser) -> Result<Args, lexopt::Error> {
             }
             Short('V') | Long("version") => {
                 attach_parent_console();
-                println!("nuntio {}", env!("CARGO_PKG_VERSION"));
+                println!("nuntio {}", update::CURRENT);
                 std::process::exit(0);
             }
             _ => return Err(arg.unexpected()),

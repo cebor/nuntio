@@ -1,0 +1,100 @@
+name: Dev build
+
+# After CI passed on a push to main, publish its packages as the rolling
+# prerelease `dev`, which installations on the `dev` update channel follow.
+# The release is deleted and created again on the new commit every time;
+# `/releases/latest`, which stable installations and the website read,
+# skips prereleases.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A newer build replaces an older one that is still being published.
+concurrency:
+  group: dev-release
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  publish:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # The packages are artifacts of the CI run.
+      actions: read
+    env:
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      # A run that finishes late must not replace the build of a newer push.
+      - name: Still the newest commit on main
+        id: newest
+        run: |
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [ "$tip" != "$HEAD_SHA" ]; then
+            echo "::notice::main moved on to $tip; skipping"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.newest.outputs.skip != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - if: steps.newest.outputs.skip != 'true'
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - if: steps.newest.outputs.skip != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dev-*
+          merge-multiple: true
+          path: dist
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+      - name: Version
+        if: steps.newest.outputs.skip != 'true'
+        run: |
+          version=$(ls dist | sed -n 's/^nuntio-\(.*\)-x86_64-linux\.tar\.gz$/\1/p')
+          if [ -z "$version" ]; then
+            echo "::error::no Linux tarball among the CI run's packages"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Release notes from changelog trailers
+        if: steps.newest.outputs.skip != 'true'
+        run: |
+          previous=$(git describe --tags --abbrev=0 --match 'v*' HEAD)
+          {
+            echo "Development build of $HEAD_SHA, built after every push to main. Not a release."
+            echo
+            cargo xtask changelog "$previous..HEAD"
+          } > notes.md
+          cat notes.md
+      - name: Checksums
+        if: steps.newest.outputs.skip != 'true'
+        working-directory: dist
+        run: |
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+      # With files, `gh release create` makes a draft, uploads and then
+      # publishes, so the assets and SHA256SUMS appear together.
+      - name: Publish the dev release
+        if: steps.newest.outputs.skip != 'true'
+        run: |
+          if gh release view dev >/dev/null 2>&1; then
+            gh release delete dev --cleanup-tag --yes
+          fi
+          gh release create dev dist/* --prerelease --latest=false --target "$HEAD_SHA" --title "nuntio $VERSION" --notes-file notes.md

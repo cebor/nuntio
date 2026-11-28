@@ -195,7 +195,9 @@ impl Core {
             Action::OpenSettings => self.open_settings(state),
             Action::OpenNotes => self.open_notes(state, false),
             Action::OpenNotesSplit => self.open_notes(state, true),
-            Action::CheckForUpdates => update::check_now(self.proxy.clone()),
+            Action::CheckForUpdates => {
+                update::check_now(self.proxy.clone(), self.config.updates.channel)
+            }
             Action::EnableTouchIdSudo => self.enable_touch_id_sudo(state),
             Action::CloseTab => {
                 let id = state.content().focused;

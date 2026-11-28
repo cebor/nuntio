@@ -10,6 +10,7 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
+use nuntio_config::UpdateChannel;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use winit::event_loop::EventLoopProxy;
@@ -28,7 +29,15 @@ const TAG: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'_')
     .remove(b'+');
 
-const CURRENT: &str = env!("CARGO_PKG_VERSION");
+/// This build's version: `NUNTIO_VERSION` (dev builds, set by CI), else Cargo.toml's.
+pub(crate) const CURRENT: &str = match option_env!("NUNTIO_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
+/// The tag of the rolling development build, recreated on every publish.
+const DEV_TAG: &str = "dev";
+/// The start of a release title; the dev build's version follows it.
+const DEV_TITLE: &str = "nuntio ";
 
 /// The repository's address without a trailing slash.
 fn repository() -> &'static str {
@@ -69,18 +78,40 @@ impl Build {
     }
 }
 
-/// A version like `0.1.6`; a `v` prefix and pre-release or build suffixes
-/// are ignored.
+/// The stage of a version; the declaration order is the ordering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Version(u64, u64, u64);
+enum Stage {
+    /// `-dev.N`: a development build before the release.
+    Dev(u64),
+    Final,
+}
+
+/// A version like `0.1.6` or `0.3.11-dev.42`. A `v` prefix and build
+/// metadata are ignored, and so are pre-release suffixes other than `dev.N`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Version {
+    core: (u64, u64, u64),
+    stage: Stage,
+}
 
 impl Version {
     fn parse(s: &str) -> Option<Self> {
         let s = s.trim().trim_start_matches('v');
-        let core = s.split(['-', '+']).next()?;
+        let s = s.split_once('+').map_or(s, |(v, _)| v);
+        let (core, pre) = match s.split_once('-') {
+            Some((core, pre)) => (core, Some(pre)),
+            None => (s, None),
+        };
         let mut parts = core.split('.').map(|p| p.parse::<u64>().ok());
-        let version = Self(parts.next()??, parts.next()??, parts.next()??);
-        parts.next().is_none().then_some(version)
+        let core = (parts.next()??, parts.next()??, parts.next()??);
+        if parts.next().is_some() {
+            return None;
+        }
+        let stage = match pre.and_then(|p| p.strip_prefix("dev.")) {
+            Some(n) => Stage::Dev(n.parse().ok()?),
+            None => Stage::Final,
+        };
+        Some(Self { core, stage })
     }
 }
 
@@ -88,6 +119,9 @@ impl Version {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Release {
     pub tag: String,
+    /// Its version without the `v`; for `dev` it comes from the release title.
+    #[serde(default)]
+    pub version: String,
     /// The file names of its assets.
     #[serde(default)]
     pub assets: Vec<String>,
@@ -117,6 +151,12 @@ fn download_url(tag: &str, name: &str) -> String {
 struct GitHubRelease {
     tag_name: String,
     #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
     assets: Vec<GitHubAsset>,
 }
 
@@ -127,11 +167,34 @@ struct GitHubAsset {
 
 impl From<GitHubRelease> for Release {
     fn from(release: GitHubRelease) -> Self {
+        let version = if release.tag_name == DEV_TAG {
+            release
+                .name
+                .as_deref()
+                .and_then(|n| n.strip_prefix(DEV_TITLE))
+                .unwrap_or_default()
+                .to_owned()
+        } else {
+            release.tag_name.trim_start_matches('v').to_owned()
+        };
         Self {
             tag: release.tag_name,
+            version,
             assets: release.assets.into_iter().map(|a| a.name).collect(),
         }
     }
+}
+
+/// The newest release in GitHub's list, skipping drafts and prereleases
+/// other than the dev build.
+fn newest(releases: Vec<GitHubRelease>) -> Option<Release> {
+    releases
+        .into_iter()
+        .filter(|r| !r.draft && (!r.prerelease || r.tag_name == DEV_TAG))
+        .map(Release::from)
+        .filter_map(|r| Some((Version::parse(&r.version)?, r)))
+        .max_by_key(|(version, _)| *version)
+        .map(|(_, release)| release)
 }
 
 /// A release newer than this binary.
@@ -146,10 +209,10 @@ pub struct Update {
 
 impl Update {
     fn against(release: &Release, current: &str, build: Build) -> Option<Self> {
-        let latest = Version::parse(&release.tag)?;
+        let latest = Version::parse(&release.version)?;
         let current = Version::parse(current)?;
         (latest.cmp(&current) == Ordering::Greater).then(|| Self {
-            version: release.tag.trim_start_matches('v').to_owned(),
+            version: release.version.clone(),
             url: release.page_url(),
             build,
             release: release.clone(),
@@ -346,6 +409,8 @@ fn decide_against(
 #[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 struct State {
+    /// The channel `latest` and `etag` belong to.
+    channel: Option<UpdateChannel>,
     /// Unix time of the last successful check.
     last_check: u64,
     /// Lets GitHub answer "not modified", which doesn't count against
@@ -406,6 +471,20 @@ impl State {
         self.save();
     }
 
+    /// `self` if it belongs to `channel`, else an empty state for `channel`
+    /// that keeps the dismissal: a check is due at once, without the other
+    /// channel's ETag and release.
+    fn for_channel(self, channel: UpdateChannel) -> State {
+        if self.channel == Some(channel) {
+            return self;
+        }
+        State {
+            channel: Some(channel),
+            dismissed: self.dismissed,
+            ..State::default()
+        }
+    }
+
     /// Time until the next check is due; zero if it is.
     fn wait(&self, now: u64) -> Duration {
         let next = self.last_check.saturating_add(INTERVAL.as_secs());
@@ -417,7 +496,7 @@ impl State {
 
     fn is_dismissed(&self, release: &Release) -> bool {
         let dismissed = self.dismissed.as_deref().and_then(Version::parse);
-        dismissed.is_some() && dismissed == Version::parse(&release.tag)
+        dismissed.is_some() && dismissed == Version::parse(&release.version)
     }
 
     /// `other` if it was checked later: the state this thread remembers
@@ -438,7 +517,7 @@ impl State {
             .as_ref()
             .filter(|r| !r.assets.is_empty())
             .and(self.etag.as_deref());
-        let release = match fetch(etag)? {
+        let release = match fetch(self.channel.unwrap_or_default(), etag)? {
             Fetched::NotModified => self.latest.clone().context("no cached release")?,
             Fetched::Release(release, etag) => {
                 self.etag = etag;
@@ -469,16 +548,22 @@ enum Fetched {
     Release(Release, Option<String>),
 }
 
-/// `https://api.github.com/repos/<owner>/<repo>/releases/latest`.
-fn api_url() -> String {
+/// `https://api.github.com/repos/<owner>/<repo>/releases/latest` for
+/// releases; for the dev channel the newest releases, among which `dev`
+/// always is, since it is recreated on every publish.
+fn api_url(channel: UpdateChannel) -> String {
     let repo = repository().trim_start_matches("https://github.com/");
-    format!("https://api.github.com/repos/{repo}/releases/latest")
+    let releases = format!("https://api.github.com/repos/{repo}/releases");
+    match channel {
+        UpdateChannel::Stable => format!("{releases}/latest"),
+        UpdateChannel::Dev => format!("{releases}?per_page=10"),
+    }
 }
 
-fn fetch(etag: Option<&str>) -> Result<Fetched> {
+fn fetch(channel: UpdateChannel, etag: Option<&str>) -> Result<Fetched> {
     let agent: ureq::Agent = agent_builder().timeout_global(Some(TIMEOUT)).build().into();
     let mut request = agent
-        .get(api_url())
+        .get(api_url(channel))
         .header("Accept", "application/vnd.github+json");
     if let Some(etag) = etag {
         request = request.header("If-None-Match", etag);
@@ -491,11 +576,17 @@ fn fetch(etag: Option<&str>) -> Result<Fetched> {
                 .get("etag")
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_owned);
-            let release = response
-                .body_mut()
-                .read_json::<GitHubRelease>()
-                .context("unexpected answer from GitHub")?;
-            Ok(Fetched::Release(release.into(), etag))
+            let body = response.body_mut();
+            let unexpected = "unexpected answer from GitHub";
+            let release = match channel {
+                UpdateChannel::Stable => body
+                    .read_json::<GitHubRelease>()
+                    .context(unexpected)?
+                    .into(),
+                UpdateChannel::Dev => newest(body.read_json().context(unexpected)?)
+                    .context("no release found on GitHub")?,
+            };
+            Ok(Fetched::Release(release, etag))
         }
         304 => Ok(Fetched::NotModified),
         404 => bail!("no release found on GitHub"),
@@ -534,7 +625,7 @@ pub struct Checker {
 impl Checker {
     /// Check now if the last check is a day old (else report the cached
     /// release), then once a day, by the wall clock (checked at least hourly).
-    pub fn start(proxy: EventLoopProxy<UserEvent>) -> Self {
+    pub fn start(proxy: EventLoopProxy<UserEvent>, channel: UpdateChannel) -> Self {
         let ticker = Ticker::start(
             "update-check",
             "cannot start the update check",
@@ -545,7 +636,9 @@ impl Checker {
                 // The last successful check, in case the file can't be saved.
                 let mut remembered: Option<State> = None;
                 move || {
-                    let mut state = State::load().newer(remembered.as_ref());
+                    let mut state = State::load()
+                        .newer(remembered.as_ref())
+                        .for_channel(channel);
                     let now = now();
                     let wait = state.wait(now);
                     let fresh = if wait.is_zero() {
@@ -586,11 +679,11 @@ impl Checker {
 }
 
 /// Check once, right away, and report the result either way.
-pub fn check_now(proxy: EventLoopProxy<UserEvent>) {
+pub fn check_now(proxy: EventLoopProxy<UserEvent>, channel: UpdateChannel) {
     let spawned = thread::Builder::new()
         .name("update-check-now".into())
         .spawn(move || {
-            let mut state = State::load();
+            let mut state = State::load().for_channel(channel);
             let result = state.refresh(now());
             if result.is_ok() {
                 state.save_refreshed();
@@ -615,19 +708,46 @@ mod tests {
     fn release(tag: &str) -> Release {
         Release {
             tag: tag.into(),
+            version: tag.trim_start_matches('v').into(),
+            assets: Vec::new(),
+        }
+    }
+
+    fn dev(version: &str) -> Release {
+        Release {
+            tag: DEV_TAG.into(),
+            version: version.into(),
             assets: Vec::new(),
         }
     }
 
     #[test]
     fn parses_versions() {
-        assert_eq!(Version::parse("v0.1.6"), Some(Version(0, 1, 6)));
-        assert_eq!(Version::parse("1.20.3"), Some(Version(1, 20, 3)));
-        assert_eq!(Version::parse("v1.0.0-rc.1"), Some(Version(1, 0, 0)));
+        let v = |core, stage| Some(Version { core, stage });
+        assert_eq!(Version::parse("v0.1.6"), v((0, 1, 6), Stage::Final));
+        assert_eq!(Version::parse("1.20.3"), v((1, 20, 3), Stage::Final));
+        assert_eq!(Version::parse("v1.0.0-rc.1"), v((1, 0, 0), Stage::Final));
+        assert_eq!(
+            Version::parse("0.3.11-dev.42"),
+            v((0, 3, 11), Stage::Dev(42))
+        );
+        assert_eq!(Version::parse("1.2.3+build.7"), v((1, 2, 3), Stage::Final));
+        assert_eq!(Version::parse("1.2.3-dev.x"), None);
         assert_eq!(Version::parse("1.2"), None);
         assert_eq!(Version::parse("1.2.3.4"), None);
         assert_eq!(Version::parse("nightly"), None);
-        assert!(Version(0, 10, 0) > Version(0, 9, 9), "numeric, not text");
+        let parse = |s| Version::parse(s).unwrap();
+        assert!(parse("0.10.0") > parse("0.9.9"), "numeric, not text");
+        let ordered = [
+            "0.3.10",
+            "0.3.11-dev.1",
+            "0.3.11-dev.2",
+            "0.3.11-dev.10",
+            "0.3.11",
+        ];
+        for pair in ordered.windows(2) {
+            assert!(parse(pair[0]) < parse(pair[1]), "{pair:?}");
+        }
     }
 
     #[test]
@@ -648,6 +768,12 @@ mod tests {
         );
         assert_eq!(
             Update::against(&release("junk"), "0.1.5", Build::Source),
+            None
+        );
+        let newer_dev = Update::against(&dev("0.3.11-dev.5"), "0.3.11-dev.4", Build::Release);
+        assert_eq!(newer_dev.unwrap().version, "0.3.11-dev.5");
+        assert_eq!(
+            Update::against(&dev("0.3.11-dev.5"), "0.3.11", Build::Release),
             None
         );
     }
@@ -699,11 +825,41 @@ mod tests {
         assert_eq!(Release::from(parsed), expected);
     }
 
+    fn github_releases(json: &str) -> Vec<GitHubRelease> {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn newest_picks_dev_or_a_newer_release() {
+        let dev_release = r#"{"tag_name": "dev", "name": "nuntio 0.3.11-dev.5", "prerelease": true,
+            "assets": [{"name": "nuntio-0.3.11-dev.5-x86_64-linux.tar.gz"}]}"#;
+        let stable = r#"{"tag_name": "v0.3.10", "name": "nuntio v0.3.10"}"#;
+        let rc = r#"{"tag_name": "v0.4.0-rc.1", "name": "nuntio v0.4.0-rc.1", "prerelease": true}"#;
+        let draft = r#"{"tag_name": "v9.9.9", "draft": true}"#;
+        let found = newest(github_releases(&format!(
+            "[{dev_release}, {stable}, {rc}, {draft}]"
+        )))
+        .unwrap();
+        assert_eq!(found.tag, "dev");
+        assert_eq!(found.version, "0.3.11-dev.5");
+        assert_eq!(found.assets, ["nuntio-0.3.11-dev.5-x86_64-linux.tar.gz"]);
+
+        let older_dev = r#"{"tag_name": "dev", "name": "nuntio 0.3.10-dev.3", "prerelease": true}"#;
+        let found = newest(github_releases(&format!("[{older_dev}, {stable}]"))).unwrap();
+        assert_eq!(found, release("v0.3.10"));
+
+        assert_eq!(newest(github_releases(&format!("[{rc}]"))), None);
+    }
+
     #[test]
     fn api_url_points_at_the_repository() {
         assert_eq!(
-            api_url(),
+            api_url(UpdateChannel::Stable),
             "https://api.github.com/repos/cebor/nuntio/releases/latest"
+        );
+        assert_eq!(
+            api_url(UpdateChannel::Dev),
+            "https://api.github.com/repos/cebor/nuntio/releases?per_page=10"
         );
     }
 
@@ -724,6 +880,7 @@ mod tests {
     #[test]
     fn state_survives_a_round_trip() {
         let state = State {
+            channel: Some(UpdateChannel::Dev),
             last_check: 1_700_000_000,
             etag: Some("W/\"abc\"".into()),
             dismissed: Some("0.1.6".into()),
@@ -738,6 +895,31 @@ mod tests {
     }
 
     #[test]
+    fn switching_channels_drops_the_cache_but_keeps_the_dismissal() {
+        let now = 1_000_000;
+        let stable = State {
+            channel: Some(UpdateChannel::Stable),
+            last_check: now,
+            etag: Some("e".into()),
+            dismissed: Some("0.1.6".into()),
+            latest: Some(release("v0.1.6")),
+        };
+        assert_eq!(stable.clone().for_channel(UpdateChannel::Stable), stable);
+        let switched = stable.clone().for_channel(UpdateChannel::Dev);
+        assert_eq!(switched.channel, Some(UpdateChannel::Dev));
+        assert_eq!(switched.latest, None);
+        assert_eq!(switched.etag, None);
+        assert_eq!(switched.dismissed, stable.dismissed);
+        assert_eq!(switched.wait(now), Duration::ZERO);
+        // A cache from before channels were recorded is checked again.
+        let old = State {
+            channel: None,
+            ..stable.clone()
+        };
+        assert_eq!(old.for_channel(UpdateChannel::Stable).latest, None);
+    }
+
+    #[test]
     fn a_refresh_keeps_a_dismissal_made_meanwhile() {
         let on_disk = State {
             dismissed: Some("0.1.7".into()),
@@ -746,8 +928,8 @@ mod tests {
         let refreshed = State {
             last_check: 5,
             etag: Some("e".into()),
-            dismissed: None,
             latest: Some(release("v0.1.7")),
+            ..State::default()
         };
         let merged = refreshed.clone().with_dismissal_of(&on_disk);
         assert_eq!(merged.dismissed.as_deref(), Some("0.1.7"));

@@ -162,6 +162,8 @@ rainbow = false
 [updates]
 # Ask GitHub once a day for a newer release.
 check = false
+# "stable": releases; "dev": a build of every push to main.
+channel = "stable"
 # Where a newer release is announced (the status bar item where
 # `status_bar.items` places `update`).
 banner = true
@@ -308,6 +310,7 @@ With `check` on, nuntio asks GitHub once a day whether a newer release exists. R
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `check` | bool | `false` | Ask GitHub once a day whether a newer release exists. Off by default. |
+| `channel` | string | `"stable"` | `"stable"`: releases only. `"dev"`: also a development build of every push to `main` that passed CI, published as the prerelease `dev` on GitHub; a newer release is still offered. Source builds only point to the release page either way. |
 | `banner` | bool | `true` | Announce a newer release with a banner at the bottom of the window. Click it to download and install the update (release packages) or for the release notes, or × to not show it again for that version. |
 | `tab_bar` | bool | `true` | Show an arrow in the tab bar while a newer release exists; click it for the update menu. |
 | `status_bar` | bool | `false` | Show the version of a newer release in the status bar; click it for the update menu. Its place is the `update` item in `status_bar.items`, so it also needs that item and the bar on. In `nuntio-config`, turning it on adds `update` to the items (before the last one) if it's missing; turning it off leaves the items alone. |

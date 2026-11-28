@@ -127,7 +127,7 @@ jobs:
           merge-multiple: true
       - name: Release notes from changelog trailers
         run: |
-          previous=$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)
+          previous=$(git describe --tags --abbrev=0 --match 'v*' "${GITHUB_REF_NAME}^" 2>/dev/null || true)
           cargo xtask changelog "${previous:+$previous..}${GITHUB_REF_NAME}" > notes.md
           cat notes.md
       - name: Checksums

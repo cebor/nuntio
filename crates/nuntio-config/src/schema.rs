@@ -183,6 +183,14 @@ pub static TAB_TITLE: &[Variant] = &[
     ),
 ];
 
+pub static UPDATE_CHANNEL: &[Variant] = &[
+    variant("stable", "Releases only."),
+    variant(
+        "dev",
+        "A build of every push to main that passed CI, plus newer releases. Untested beyond CI.",
+    ),
+];
+
 pub static STATUS_BAR_POSITION: &[Variant] = &[
     variant("bottom", "At the bottom edge of the window."),
     variant("top", "Right below the tab bar."),
@@ -301,6 +309,13 @@ pub static SETTINGS: &[Setting] = &[
         Kind::Bool,
         "Ask GitHub once a day whether a newer nuntio release exists. It downloads nothing until you choose Download & Install in the banner or the update menu, unless Download and install is on. \
          Needs at least one indicator below; turning off the last one turns this off too.",
+    ),
+    setting(
+        "updates.channel",
+        Section::Updates,
+        "Channel",
+        Kind::Choice(UPDATE_CHANNEL),
+        "Which builds the update check offers: releases, or a development build of every push to main. A newer release is offered on both.",
     ),
     setting(
         "updates.banner",
@@ -707,6 +722,7 @@ mod tests {
     use super::*;
     use crate::{
         Config, Decorations, MacosTitlebar, OptionAsMeta, StatusBarPosition, StatusItem, TabTitle,
+        UpdateChannel,
     };
 
     fn leaf_paths(value: &toml::Value, prefix: &str, out: &mut BTreeSet<String>) {
@@ -885,6 +901,10 @@ mod tests {
                 TabTitle::Application,
             ],
         );
+        let _ = |c: UpdateChannel| match c {
+            UpdateChannel::Stable | UpdateChannel::Dev => (),
+        };
+        check(UPDATE_CHANNEL, &[UpdateChannel::Stable, UpdateChannel::Dev]);
         let _ = |p: StatusBarPosition| match p {
             StatusBarPosition::Bottom | StatusBarPosition::Top => (),
         };

@@ -117,6 +117,50 @@ fn version() -> Result<String> {
         .context("no workspace version in Cargo.toml")
 }
 
+/// The version packages are built as: `NUNTIO_VERSION` for dev builds (set
+/// by CI, like `1.2.3-dev.4`), else Cargo.toml's. The nuntio binary reads
+/// the same variable at compile time.
+fn package_version() -> Result<String> {
+    match std::env::var("NUNTIO_VERSION") {
+        Ok(v) if !v.is_empty() => {
+            ensure!(
+                is_dev_version(&v),
+                "NUNTIO_VERSION must look like 1.2.3-dev.4, not {v}"
+            );
+            Ok(v)
+        }
+        _ => version(),
+    }
+}
+
+/// `X.Y.Z-dev.N` with four numbers.
+fn is_dev_version(v: &str) -> bool {
+    v.split_once("-dev.").is_some_and(|(core, n)| {
+        let parts: Vec<&str> = core.split('.').collect();
+        parts.len() == 3 && parts.iter().chain([&n]).all(|p| p.parse::<u64>().is_ok())
+    })
+}
+
+/// The version without pre-release or build suffix, for metadata that must
+/// be numeric (Info.plist, the installer's file version).
+fn numeric_version(v: &str) -> &str {
+    v.split(['-', '+']).next().unwrap_or(v)
+}
+
+/// The Debian package version: `~` sorts a dev build before its release.
+fn deb_version(v: &str) -> String {
+    format!("{}-1", v.replacen("-dev.", "~dev.", 1))
+}
+
+/// Debian's name for a Rust target architecture.
+fn deb_arch(arch: &str) -> &str {
+    match arch {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        other => other,
+    }
+}
+
 // ------------------------------------------------------------ changelog
 
 /// Categories of the `Changelog:` trailer and their headings, in order.
@@ -415,7 +459,7 @@ fn skipped(message: &str) -> Result<()> {
 fn package() -> Result<()> {
     let dist = root().join("dist");
     fs::create_dir_all(&dist)?;
-    let version = version()?;
+    let version = package_version()?;
     match std::env::consts::OS {
         "linux" => package_linux(&dist, &version),
         "macos" => package_macos(&dist, &version),
@@ -483,11 +527,14 @@ fn package_linux(dist: &Path, version: &str) -> Result<()> {
         .arg(&base))?;
 
     // .deb, if cargo-deb is installed (metadata in crates/nuntio/Cargo.toml).
+    // The file name keeps `-dev.N`; the package version has `~dev.N`.
     if available("cargo-deb") {
         run(Command::new(env!("CARGO"))
             .current_dir(root())
-            .args(["deb", "-p", NAME, "--no-build", "--output"])
-            .arg(dist))?;
+            .args(["deb", "-p", NAME, "--no-build", "--deb-version"])
+            .arg(deb_version(version))
+            .arg("--output")
+            .arg(dist.join(format!("{NAME}_{version}-1_{}.deb", deb_arch(arch)))))?;
     } else {
         skipped("cargo-deb not found, skipping .deb (cargo install cargo-deb)")?;
     }
@@ -598,7 +645,8 @@ fn package_macos(dist: &Path, version: &str) -> Result<()> {
         &root().join("assets/icons/nuntio.icns"),
         &app.join("Resources/nuntio.icns"),
     )?;
-    let plist = fs::read_to_string(root().join("assets/Info.plist"))?.replace("@VERSION@", version);
+    let plist = fs::read_to_string(root().join("assets/Info.plist"))?
+        .replace("@VERSION@", numeric_version(version));
     fs::write(app.join("Info.plist"), plist)?;
     // Ad-hoc signature (no identity): binds Info.plist and resources to the
     // bundle. Unsigned universal bundles are reported as "damaged" on Apple
@@ -701,6 +749,7 @@ fn package_windows(dist: &Path, version: &str) -> Result<()> {
     if let Some(iscc) = find_iscc() {
         run(Command::new(iscc)
             .arg(format!("/DVersion={version}"))
+            .arg(format!("/DNumericVersion={}", numeric_version(version)))
             .arg(format!("/DStage={}", stage.display()))
             .arg(format!("/DOutputDir={}", dist.display()))
             .arg(format!(
@@ -772,6 +821,27 @@ mod tests {
             Some(version().unwrap().as_str()),
             "add a <release> for the new version to assets/nuntio.metainfo.xml"
         );
+    }
+
+    #[test]
+    fn dev_versions_become_package_versions() {
+        assert!(is_dev_version("0.3.11-dev.5"));
+        for bad in [
+            "0.3.11",
+            "0.3-dev.5",
+            "0.3.11-dev.",
+            "0.3.11-dev.x",
+            "0.3.x-dev.1",
+        ] {
+            assert!(!is_dev_version(bad), "{bad}");
+        }
+        assert_eq!(numeric_version("0.3.11-dev.5"), "0.3.11");
+        assert_eq!(deb_version("0.3.11-dev.5"), "0.3.11~dev.5-1");
+        assert_eq!(numeric_version("0.3.10"), "0.3.10");
+        assert_eq!(deb_version("0.3.10"), "0.3.10-1");
+        assert_eq!(deb_arch("x86_64"), "amd64");
+        assert_eq!(deb_arch("aarch64"), "arm64");
+        assert_eq!(deb_arch("riscv64"), "riscv64");
     }
 
     #[test]

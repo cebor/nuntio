@@ -1,12 +1,16 @@
 ; Inno Setup script for the Windows installer, compiled by `cargo xtask
-; package`. It passes Version, Stage (the directory with the built files),
-; OutputDir and OutputBase on the command line with /D.
+; package`. It passes Version, NumericVersion (x.y.z, for the file version),
+; Stage (the directory with the built files), OutputDir and OutputBase on the
+; command line with /D.
 ;
 ; The install directory is not added to PATH: it also holds nuntio-config and
 ; nuntio-apps, which nuntio puts on PATH only inside its own panes.
 
 #ifndef Version
   #error Pass the version with /DVersion=<version>
+#endif
+#ifndef NumericVersion
+  #error Pass the numeric version with /DNumericVersion=<x.y.z>
 #endif
 
 [Setup]
@@ -19,7 +23,7 @@ AppPublisher=Felix Itzenplitz
 AppPublisherURL=https://cebor.github.io/nuntio/
 AppSupportURL=https://github.com/cebor/nuntio/issues
 AppUpdatesURL=https://github.com/cebor/nuntio/releases
-VersionInfoVersion={#Version}
+VersionInfoVersion={#NumericVersion}
 DefaultDirName={autopf}\nuntio
 DisableProgramGroupPage=yes
 ; Installs for the current user without admin rights; the dialog offers

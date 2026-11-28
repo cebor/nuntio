@@ -139,7 +139,7 @@ impl Install {
     }
 
     fn asset_for(&self, release: &Release, arch: &str) -> Result<String> {
-        let v = release.tag.trim_start_matches('v');
+        let v = release.version.as_str();
         let tag = &release.tag;
         let exact = |name: String| {
             if release.assets.contains(&name) {
@@ -274,7 +274,7 @@ impl Install {
 /// Download and install `release` on a thread; it reports with
 /// [`UserEvent::UpdateInstalled`].
 pub fn start(proxy: EventLoopProxy<UserEvent>, install: Install, release: Release) {
-    let version = release.tag.trim_start_matches('v').to_owned();
+    let version = release.version.clone();
     let report = proxy.clone();
     let thread_version = version.clone();
     let spawned = thread::Builder::new()
@@ -770,6 +770,7 @@ mod tests {
     fn release(tag: &str, assets: &[&str]) -> Release {
         Release {
             tag: tag.into(),
+            version: tag.trim_start_matches('v').into(),
             assets: assets.iter().map(|a| a.to_string()).collect(),
         }
     }
@@ -823,6 +824,29 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(no_deb.contains("_amd64.deb"), "{no_deb}");
+
+        let dev = Release {
+            tag: "dev".into(),
+            version: "0.3.11-dev.5".into(),
+            assets: vec![
+                "nuntio-0.3.11-dev.5-x86_64-linux.tar.gz".into(),
+                "nuntio_0.3.11-dev.5-1_amd64.deb".into(),
+            ],
+        };
+        assert_eq!(
+            Install::Tarball { prefix: path() }
+                .asset_for(&dev, "x86_64")
+                .unwrap(),
+            "nuntio-0.3.11-dev.5-x86_64-linux.tar.gz"
+        );
+        assert_eq!(
+            Install::Deb.asset_for(&dev, "x86_64").unwrap(),
+            "nuntio_0.3.11-dev.5-1_amd64.deb"
+        );
+        assert_eq!(
+            download_url(&dev.tag, "SHA256SUMS"),
+            "https://github.com/cebor/nuntio/releases/download/dev/SHA256SUMS"
+        );
     }
 
     #[test]

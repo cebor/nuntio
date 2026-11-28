@@ -439,8 +439,9 @@ Build: [`crates/nuntio/build.rs`](crates/nuntio/build.rs) cross-builds `nuntio-w
 - Status bar `sysmon`: started only if a placed `StatusItem` needs sampling (`sysmon::is_sampled`); synced on every reload.
 - Update check ([`update.rs`](crates/nuntio/src/update.rs); the app side, `UpdateState`, in [`app_update.rs`](crates/nuntio/src/app_update.rs)):
   - opt-in: `[updates] check = true` plus at least one indicator;
-  - GET `https://api.github.com/repos/cebor/nuntio/releases/latest`, using only `tag_name` and the asset names, with conditional ETag requests;
-  - state in the cache dir (`nuntio/update.toml`);
+  - `updates.channel = "stable"`: GET `https://api.github.com/repos/cebor/nuntio/releases/latest`, using only `tag_name` and the asset names, with conditional ETag requests;
+  - `"dev"`: GET `…/releases?per_page=10` and take the newest of the non-draft releases and the rolling prerelease `dev` (version from its title `nuntio X.Y.Z-dev.N`; `Version` orders `X.Y.Z-dev.N` between `X.Y.(Z-1)` and `X.Y.Z`). `ci.yml` builds dev packages on pushes to main with `NUNTIO_VERSION` (compiled into `update::CURRENT`), `dev.yml` republishes them as `dev` once CI passed;
+  - state in the cache dir (`nuntio/update.toml`), with the channel it belongs to: a switch drops the cached release and ETag;
   - source builds only inform (banner, tab-bar badge, status item); the wording depends on `NUNTIO_BUILD=release`, which `cargo xtask package` sets.
 - Self-update of release packages (`update_install.rs`, child module `update::install`):
   - `install::detect` at startup classifies the canonical exe path: tarball (`<prefix>/bin` + `<prefix>/lib/nuntio`), AppImage (`$APPIMAGE` with the exe inside `$APPDIR`), .deb (`/usr/bin/nuntio` + dpkg list), macOS bundle, Windows directory; anything else falls back to informing;
