@@ -21,4 +21,3 @@ accepted = [
 # Not part of the shipped binaries.
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
-workarounds = ["ring"]

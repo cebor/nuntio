@@ -58,7 +58,7 @@ serde.workspace = true
 toml.workspace = true
 ureq.workspace = true
 # The installer: SHA-256 of downloaded updates.
-ring.workspace = true
+aws-lc-rs.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 sys-locale.workspace = true

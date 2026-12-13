@@ -723,7 +723,7 @@ fn download(url: &str, name: &str, dest: &Path) -> Result<String> {
     let mut body = get(url, name)?.into_body().into_reader();
     let mut file =
         File::create(dest).with_context(|| format!("cannot write {}", dest.display()))?;
-    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut digest = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
     let mut chunk = vec![0; 64 * 1024];
     loop {
         let read = match body.read(&mut chunk) {

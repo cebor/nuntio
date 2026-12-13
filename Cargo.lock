@@ -2070,6 +2070,7 @@ version = "0.3.10"
 dependencies = [
  "anyhow",
  "arboard",
+ "aws-lc-rs",
  "dirs",
  "gethostname",
  "image",
@@ -2086,7 +2087,6 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "open",
  "percent-encoding",
- "ring",
  "serde",
  "serde_json",
  "starship-battery",
