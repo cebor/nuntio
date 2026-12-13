@@ -358,7 +358,11 @@ fn png_sizes() -> BTreeSet<u32> {
 fn icons() -> Result<()> {
     let assets = root().join("assets");
     let svg = fs::read(assets.join("icon.svg"))?;
-    let tree = resvg::usvg::Tree::from_data(&svg, &resvg::usvg::Options::default())?;
+    let tree = resvg::usvg::Tree::from_data(
+        &svg,
+        &resvg::usvg::Options::default(),
+        &resvg::usvg::Resolvers::default(),
+    )?;
     let full =
         resvg::tiny_skia::Rect::from_xywh(0.0, 0.0, tree.size().width(), tree.size().height())
             .context("svg size")?;
