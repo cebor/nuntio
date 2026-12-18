@@ -1499,6 +1499,12 @@ fn read_clipboard(source: PasteSource, rich: bool) -> Pasted {
 
 impl ApplicationHandler<UserEvent> for App {
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        // The renderer goes before the window: on Windows its DirectComposition
+        // layer goes with it and leaves the window white until it is destroyed,
+        // after the panes are shut down.
+        if let Some(state) = &self.state {
+            state.window.set_visible(false);
+        }
         self.core.pasted_images.remove_all();
     }
 
