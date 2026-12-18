@@ -368,6 +368,12 @@ impl GpuContext {
             .unwrap_or((self.config.width, self.config.height))
     }
 
+    /// Frames reach the window through a DirectComposition layer.
+    #[cfg(windows)]
+    pub(crate) fn composition_layer(&self) -> bool {
+        self.layer.is_some()
+    }
+
     /// The adapter in use renders on the CPU.
     pub(crate) fn software(&self) -> bool {
         self.software

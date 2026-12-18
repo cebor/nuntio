@@ -53,10 +53,26 @@ impl WindowState {
         stats: &Stats,
         banner: Option<&Banner>,
     ) -> FrameStatus {
-        self.with_frame(config, stats, banner, |renderer, frame| {
-            renderer.render(frame)
-        })
-        .unwrap_or(FrameStatus::Skipped)
+        #[cfg(windows)]
+        let mut background = None;
+        let status = self
+            .with_frame(config, stats, banner, |renderer, frame| {
+                #[cfg(windows)]
+                {
+                    background = Some(frame.background);
+                }
+                renderer.render(frame)
+            })
+            .unwrap_or(FrameStatus::Skipped);
+        // Only a window drawn through the DirectComposition layer gets the
+        // brush: GDI painting under an HWND swapchain can flicker over it,
+        // and a transparent window must stay see-through.
+        #[cfg(windows)]
+        if status == FrameStatus::Presented {
+            let layer = !self.transparent && self.renderer.composition_layer();
+            self.window_background.set(background.filter(|_| layer));
+        }
+        status
     }
 
     /// Put together the frame for the window and hand it to `draw`.

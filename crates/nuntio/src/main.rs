@@ -32,6 +32,8 @@ mod tabs;
 mod ticker;
 mod update;
 mod window;
+#[cfg(windows)]
+mod window_background;
 mod wsl;
 
 use std::ffi::OsString;

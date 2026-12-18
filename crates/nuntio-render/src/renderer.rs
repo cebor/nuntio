@@ -468,6 +468,12 @@ impl Renderer {
         self.gpu.resize(width, height);
     }
 
+    /// Frames reach the window through a DirectComposition layer.
+    #[cfg(windows)]
+    pub fn composition_layer(&self) -> bool {
+        self.gpu.composition_layer()
+    }
+
     /// Re-rasterize for a new font size or scale factor (e.g. monitor change).
     pub fn set_font_size(&mut self, font_size: f32, scale_factor: f64) -> CellMetrics {
         let metrics = self.fonts.set_size(font_size, scale_factor);

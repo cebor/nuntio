@@ -499,6 +499,10 @@ pub struct WindowState {
     /// Outer size before full screen, unless the window was maximized then:
     /// a drag out of full screen puts it back under the pointer.
     windowed_size: Option<PhysicalSize<u32>>,
+    /// The window's own surface, painted in the terminal background where
+    /// frames don't cover it.
+    #[cfg(windows)]
+    window_background: crate::window_background::WindowBackground,
 }
 
 impl WindowState {
@@ -509,6 +513,8 @@ impl WindowState {
         chrome: Chrome,
         transparent: bool,
     ) -> Self {
+        #[cfg(windows)]
+        let window_background = crate::window_background::WindowBackground::new(&window);
         Self {
             shot_pool: Vec::new(),
             window,
@@ -540,6 +546,8 @@ impl WindowState {
             update_badge: false,
             tab_scroll: 0,
             windowed_size: None,
+            #[cfg(windows)]
+            window_background,
         }
     }
 
