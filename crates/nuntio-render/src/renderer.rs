@@ -463,6 +463,7 @@ impl Renderer {
         self.fonts.metrics(TextSize::Small)
     }
 
+    /// Resize the surface; applied right before the next frame.
     pub fn resize(&mut self, width: u32, height: u32) {
         self.gpu.resize(width, height);
     }

@@ -54,6 +54,9 @@ pub(crate) struct GpuContext {
     transparent: bool,
     /// The last frame was suboptimal; reconfigure once it has been presented.
     reconfigure: bool,
+    /// The window's new size, applied to the surface right before the next
+    /// frame: several resizes between two frames cost one configure.
+    pending_size: Option<(u32, u32)>,
     /// The adapter renders on the CPU.
     software: bool,
     /// The device was lost or reported an error nobody captured; the
@@ -166,6 +169,7 @@ impl GpuContext {
                         config,
                         transparent,
                         reconfigure: false,
+                        pending_size: None,
                         software: info.device_type == wgpu::DeviceType::Cpu,
                         lost,
                         #[cfg(windows)]
@@ -355,16 +359,13 @@ impl GpuContext {
         }
         // The surface can't be larger than the largest texture.
         let max = self.device.limits().max_texture_dimension_2d;
-        let previous = (self.config.width, self.config.height);
-        self.config.width = width.min(max);
-        self.config.height = height.min(max);
-        if !self.configure() {
-            (self.config.width, self.config.height) = previous;
-        }
+        let size = (width.min(max), height.min(max));
+        self.pending_size = (size != (self.config.width, self.config.height)).then_some(size);
     }
 
     pub(crate) fn size(&self) -> (u32, u32) {
-        (self.config.width, self.config.height)
+        self.pending_size
+            .unwrap_or((self.config.width, self.config.height))
     }
 
     /// The adapter in use renders on the CPU.
@@ -408,7 +409,15 @@ impl GpuContext {
         if self.busy() {
             return Err(FrameStatus::Busy);
         }
-        if std::mem::take(&mut self.reconfigure) {
+        if let Some((width, height)) = self.pending_size.take() {
+            // Includes any reconfigure a suboptimal frame asked for.
+            self.reconfigure = false;
+            let previous = (self.config.width, self.config.height);
+            (self.config.width, self.config.height) = (width, height);
+            if !self.configure() {
+                (self.config.width, self.config.height) = previous;
+            }
+        } else if std::mem::take(&mut self.reconfigure) {
             let _ = self.configure();
         }
         let Some(surface) = &self.surface else {

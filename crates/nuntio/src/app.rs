@@ -1329,6 +1329,12 @@ impl Core {
                 state.renderer.resize(size.width, size.height);
                 state.resize_terms(&self.config);
                 state.show_resize();
+                // Windows shows each step of a drag at its next composition; a frame
+                // drawn only at the following WM_PAINT comes too late and leaves the
+                // window's edges uncovered.
+                #[cfg(windows)]
+                self.redraw_requested(state, event_loop);
+                #[cfg(not(windows))]
                 state.window.request_redraw();
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
