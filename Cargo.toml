@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "xtask"]
+exclude = ["vendor"]
 # `cargo run` and friends at the root target the terminal, not the xtask.
 default-members = ["crates/nuntio"]
 
@@ -105,3 +106,12 @@ strip = "symbols"
 # cosmic-text are unbearably slow unoptimized.
 [profile.dev.package."*"]
 opt-level = 2
+
+# wgpu-core as wgpu 31 uses it, with one change in `Surface::configure`
+# (src/instance.rs): a surface reconfigured on the same device keeps its
+# swapchain, which the HAL resizes, instead of building a new one (~120 ms
+# per window resize on DX12 and Vulkan instead of ~10 ms). Remove once
+# https://github.com/gfx-rs/wgpu/issues/11502 is fixed. The version must match
+# the wgpu-core in Cargo.lock, or cargo ignores the patch with a warning.
+[patch.crates-io]
+wgpu-core = { path = "vendor/wgpu-core" }
