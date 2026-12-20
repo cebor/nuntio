@@ -3,6 +3,7 @@
 
 mod actions;
 mod app;
+mod appimage;
 mod banner;
 mod command;
 mod event;
@@ -330,6 +331,7 @@ fn run() -> Result<()> {
     {
         args.startup.activation = app::Activation::take_from_env();
     }
+    args.startup.appimage = appimage::AppImage::take_from_env();
 
     let filter = match &args.log_level {
         Some(level) => EnvFilter::try_new(level)?,

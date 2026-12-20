@@ -312,6 +312,8 @@ pub struct Startup {
     /// The launcher's startup notification, used up by the window.
     #[cfg(target_os = "linux")]
     pub activation: Activation,
+    /// What the AppImage runtime said about this nuntio, taken out of the environment.
+    pub appimage: crate::appimage::AppImage,
 }
 
 /// The tokens of the launcher's startup notification, per window system.
@@ -510,7 +512,7 @@ impl Core {
             sampled_items: Vec::new(),
             palette_warning: None,
             stats: Stats::default(),
-            update: UpdateState::detect(),
+            update: UpdateState::detect(&startup.appimage),
             clipboard,
             pasted_images: crate::pasted_images::PastedImages::new(),
             next_pane_id: 0,

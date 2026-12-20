@@ -15,6 +15,7 @@ use anyhow::{Context, Result, bail};
 use winit::event_loop::EventLoopProxy;
 
 use super::{Release, agent_builder, download_url};
+use crate::appimage::AppImage;
 use crate::command;
 use crate::event::UserEvent;
 
@@ -69,10 +70,11 @@ pub enum InstallResult {
     Failed(String),
 }
 
-/// How this nuntio is installed, if it can update itself; removes what an
-/// interrupted update left behind. Runs at startup, before an update
-/// replaces the executable: on Linux, its path then reads "(deleted)".
-pub fn detect() -> Option<Install> {
+/// How this nuntio is installed, if it can update itself (`appimage` as the
+/// AppImage runtime set it at startup); removes what an interrupted update
+/// left behind. Runs at startup, before an update replaces the executable:
+/// on Linux, its path then reads "(deleted)".
+pub fn detect(appimage: &AppImage) -> Option<Install> {
     let exe = match std::env::current_exe().and_then(fs::canonicalize) {
         Ok(exe) => exe,
         Err(err) => {
@@ -83,16 +85,17 @@ pub fn detect() -> Option<Install> {
     let install = classify(
         &exe,
         std::env::consts::OS,
-        std::env::var_os("APPIMAGE"),
-        std::env::var_os("APPDIR"),
+        appimage.file.clone(),
+        appimage.dir.clone(),
     )?;
     install.remove_leftovers();
     Some(install)
 }
 
 /// The installation `exe` belongs to on `os`. An AppImage sets `APPIMAGE`
-/// and `APPDIR`; `exe` must lie in `APPDIR`, since programs started in a
-/// pane of an AppImage nuntio inherit both.
+/// and `APPDIR`; `exe` must lie in `APPDIR`, since a program started from
+/// another AppImage, or from a pane of an older AppImage nuntio, can inherit
+/// both.
 fn classify(
     exe: &Path,
     os: &str,

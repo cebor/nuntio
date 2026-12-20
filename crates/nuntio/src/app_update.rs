@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use super::app_panes::CloseTarget;
 use super::{Core, Exit};
 use crate::actions::Action;
+use crate::appimage::AppImage;
 use crate::banner::{Banner, Severity, Topic};
 use crate::menu::{MenuKind, UpdateStage};
 use crate::update::install::{self, Install, InstallResult, Installed};
@@ -34,9 +35,9 @@ pub(super) struct UpdateState {
 
 impl UpdateState {
     /// Release builds find out how they are installed.
-    pub(super) fn detect() -> Self {
+    pub(super) fn detect(appimage: &AppImage) -> Self {
         let install = (Build::current() == Build::Release)
-            .then(install::detect)
+            .then(|| install::detect(appimage))
             .flatten();
         tracing::debug!(?install, "update installation");
         Self {
