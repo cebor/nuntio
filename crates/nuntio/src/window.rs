@@ -554,7 +554,7 @@ impl WindowState {
             shell,
             self.ui_metrics(),
         );
-        Some(bar.with_active(self.menu_kind().and_then(MenuKind::status_item)))
+        Some(bar.with_active(self.menu_kind()))
     }
 
     /// What the open menu lists.
@@ -775,7 +775,7 @@ impl WindowState {
         let palette = Palette::new(BLACK, WHITE);
         let drawn = self
             .status_bar(config, stats, &datetime)
-            .map(|bar| bar.draw(stats, &datetime, &palette, config.status_bar.rainbow));
+            .map(|bar| bar.draw(stats, &palette, config.status_bar.rainbow));
         if drawn == self.status_drawn {
             return false;
         }

@@ -8,7 +8,6 @@
 
 use std::borrow::Cow;
 
-use nuntio_config::StatusItem;
 use nuntio_render::{Rect, UiRect, UiText};
 use unicode_width::UnicodeWidthStr;
 
@@ -113,17 +112,6 @@ impl MenuKind {
             Self::Shells => Some(Action::OpenShellMenu),
             Self::Agents => Some(Action::OpenAgentsMenu),
             Self::Update => Some(Action::OpenUpdateMenu),
-            Self::Tabs => None,
-        }
-    }
-
-    /// The status bar item shown pressed while it is open.
-    pub fn status_item(self) -> Option<StatusItem> {
-        match self {
-            Self::Actions => Some(StatusItem::Actions),
-            Self::Shells => Some(StatusItem::Shell),
-            Self::Agents => Some(StatusItem::Agents),
-            Self::Update => Some(StatusItem::Update),
             Self::Tabs => None,
         }
     }

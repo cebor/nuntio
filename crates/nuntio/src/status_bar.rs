@@ -9,6 +9,8 @@ use nuntio_render::{UiRect, UiText};
 use nuntio_term::Rgb;
 use unicode_width::UnicodeWidthStr;
 
+use crate::actions::Action;
+use crate::menu::MenuKind;
 use crate::style::{Palette, UiMetrics, luminance, mix, outline, rect};
 use crate::sysmon::Sample;
 
@@ -22,8 +24,6 @@ const GRAPH_CELLS: usize = 6;
 const GAP_CELLS: usize = 2;
 /// Width of an item's icon, in cells.
 const ICON_CELLS: usize = 2;
-/// Where an item's content starts after its icon, in cells.
-const CONTENT: usize = ICON_CELLS + 1;
 /// What the `actions` item says.
 const ACTIONS_LABEL: &str = "Actions";
 /// Network graphs scale to at least this rate, so idle chatter stays flat.
@@ -125,13 +125,11 @@ pub struct StatusBar {
     metrics: UiMetrics,
     /// Items that fit, left to right.
     slots: Vec<Slot>,
-    /// An item shown as pressed, e.g. while its menu is open.
-    active: Option<StatusItem>,
-    /// The focused pane's shell, for the `shell` item.
-    shell: String,
+    /// The open menu: its item is shown as pressed.
+    active: Option<MenuKind>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Slot {
     item: StatusItem,
     /// Left edge.
@@ -139,6 +137,188 @@ struct Slot {
     width: f32,
     /// A spring separates it from the previous item.
     spring_before: bool,
+    /// What it shows, left to right.
+    parts: Vec<Part>,
+}
+
+/// The menu a status item opens, and which shows it pressed while open.
+pub fn menu_of(item: StatusItem) -> Option<MenuKind> {
+    match item {
+        StatusItem::Actions => Some(MenuKind::Actions),
+        StatusItem::Shell => Some(MenuKind::Shells),
+        StatusItem::Agents => Some(MenuKind::Agents),
+        StatusItem::Update => Some(MenuKind::Update),
+        StatusItem::Cpu
+        | StatusItem::Memory
+        | StatusItem::Network
+        | StatusItem::Battery
+        | StatusItem::Datetime
+        | StatusItem::Spring => None,
+    }
+}
+
+/// What a click on `item` does.
+pub fn click_action(item: StatusItem) -> Option<Action> {
+    menu_of(item)?.opener()
+}
+
+/// A drawn icon, `ICON_CELLS` wide.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Icon {
+    Cpu,
+    Memory,
+    Network,
+    Clock,
+    Menu,
+    Shell,
+    Battery { level: f32, charging: bool },
+}
+
+/// A graph of a history, `GRAPH_CELLS` wide.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Graph {
+    Cpu,
+    Memory,
+    Battery,
+    Network,
+}
+
+/// A piece of an item, some cells wide.
+#[derive(Debug, Clone, PartialEq)]
+enum Part {
+    Icon(Icon),
+    Gap(usize),
+    /// An arrow centered over `cells` cells.
+    Arrow {
+        glyph: &'static str,
+        cells: usize,
+    },
+    Graph(Graph),
+    /// Text in `cells` cells, in `color` or the value color.
+    Text {
+        text: String,
+        cells: usize,
+        color: Option<Rgb>,
+    },
+}
+
+impl Part {
+    fn cells(&self) -> usize {
+        match *self {
+            Part::Icon(_) => ICON_CELLS,
+            Part::Gap(cells) | Part::Arrow { cells, .. } | Part::Text { cells, .. } => cells,
+            Part::Graph(_) => GRAPH_CELLS,
+        }
+    }
+}
+
+/// What `item` shows, or `None` if it has no data and is left out (no
+/// battery, no update). Values have a fixed width so items don't shift as
+/// the numbers change.
+fn parts(item: StatusItem, stats: &Stats, datetime: &str, shell: &str) -> Option<Vec<Part>> {
+    let value = |text: String, cells| Part::Text {
+        text,
+        cells,
+        color: None,
+    };
+    let label = |text: &str| Part::Text {
+        text: text.to_owned(),
+        cells: text.width(),
+        color: None,
+    };
+    let latest = &stats.latest;
+    Some(match item {
+        // icon graph " 100%"
+        StatusItem::Cpu => {
+            let cpu = latest.cpu.map_or("--".into(), |cpu| format!("{cpu:.0}%"));
+            vec![
+                Part::Icon(Icon::Cpu),
+                Part::Gap(1),
+                Part::Graph(Graph::Cpu),
+                Part::Gap(1),
+                value(format!("{cpu:>4}"), 4),
+            ]
+        }
+        // icon graph " 12.3G"
+        StatusItem::Memory => {
+            let memory = latest.memory.map_or("--".into(), |m| format_gib(m.used));
+            vec![
+                Part::Icon(Icon::Memory),
+                Part::Gap(1),
+                Part::Graph(Graph::Memory),
+                Part::Gap(1),
+                value(format!("{memory:>5}"), 5),
+            ]
+        }
+        // icon "↓1.2M " graph " ↑ 30K": download left of the graph, upload
+        // right of it.
+        StatusItem::Network => {
+            let (down, up) = latest.network.map_or(("--".into(), "--".into()), |net| {
+                (format_rate(net.down), format_rate(net.up))
+            });
+            vec![
+                Part::Icon(Icon::Network),
+                Part::Gap(1),
+                Part::Arrow {
+                    glyph: "↓",
+                    cells: 1,
+                },
+                value(format!("{down:>4}"), 4),
+                Part::Gap(1),
+                Part::Graph(Graph::Network),
+                Part::Gap(1),
+                Part::Arrow {
+                    glyph: "↑",
+                    cells: 1,
+                },
+                value(format!("{up:>4}"), 4),
+            ]
+        }
+        // icon graph " 100%"
+        StatusItem::Battery => {
+            let battery = latest.battery?;
+            let level = format!("{:.0}%", battery.level);
+            vec![
+                Part::Icon(Icon::Battery {
+                    level: battery.level,
+                    charging: battery.plugged_in,
+                }),
+                Part::Gap(1),
+                Part::Graph(Graph::Battery),
+                Part::Gap(1),
+                value(format!("{level:>4}"), 4),
+            ]
+        }
+        // icon "Fri 25 Sep 10:50"
+        StatusItem::Datetime => vec![Part::Icon(Icon::Clock), Part::Gap(1), label(datetime)],
+        // icon "Actions"
+        StatusItem::Actions => vec![Part::Icon(Icon::Menu), Part::Gap(1), label(ACTIONS_LABEL)],
+        // icon "PowerShell 7"
+        StatusItem::Shell => vec![Part::Icon(Icon::Shell), Part::Gap(1), label(shell)],
+        // ↑ "0.1.6"
+        StatusItem::Update => vec![
+            Part::Arrow {
+                glyph: "↑",
+                cells: ICON_CELLS,
+            },
+            Part::Gap(1),
+            label(stats.update.as_deref()?),
+        ],
+        // "●" "1 blocked · 2 working"
+        StatusItem::Agents => {
+            let (summary, color) = stats.agents.as_ref()?;
+            vec![
+                Part::Text {
+                    text: "●".into(),
+                    cells: ICON_CELLS,
+                    color: Some(*color),
+                },
+                Part::Gap(1),
+                label(summary),
+            ]
+        }
+        StatusItem::Spring => Vec::new(),
+    })
 }
 
 /// A piece of the bar to lay out.
@@ -171,36 +351,32 @@ impl StatusBar {
         let cell = metrics.small;
         let padding = metrics.logical(BAR_PADDING);
         let height = Self::height(metrics);
-        let shown: Vec<StatusItem> = items
-            .iter()
-            .copied()
-            .filter(|&item| match item {
-                StatusItem::Battery => stats.latest.battery.is_some(),
-                StatusItem::Update => stats.update.is_some(),
-                StatusItem::Agents => stats.agents.is_some(),
-                _ => true,
-            })
-            .collect();
         let cw = cell.width as f32;
+        let shown: Vec<(StatusItem, Vec<Part>)> = items
+            .iter()
+            .filter_map(|&item| Some((item, parts(item, stats, datetime, shell)?)))
+            .collect();
+        let width_of = |parts: &[Part]| parts.iter().map(Part::cells).sum::<usize>() as f32 * cw;
         let pieces: Vec<Piece> = shown
             .iter()
-            .map(|&item| match item {
+            .map(|(item, parts)| match item {
                 StatusItem::Spring => Piece::Spring,
-                item => Piece::Item(item_cells(item, datetime, shell, stats) as f32 * cw),
+                _ => Piece::Item(width_of(parts)),
             })
             .collect();
         let mut positions = layout(width, cw, GAP_CELLS as f32 * cw, &pieces).into_iter();
         let mut slots = Vec::new();
         let mut spring_before = false;
-        for item in shown {
+        for (item, parts) in shown {
             if item == StatusItem::Spring {
                 spring_before = true;
             } else if let Some(x) = positions.next().flatten() {
                 slots.push(Slot {
                     item,
                     x,
-                    width: item_cells(item, datetime, shell, stats) as f32 * cw,
+                    width: width_of(&parts),
                     spring_before,
+                    parts,
                 });
                 spring_before = false;
             }
@@ -213,14 +389,13 @@ impl StatusBar {
             metrics,
             slots,
             active: None,
-            shell: shell.to_owned(),
         }
     }
 
-    /// The bar with `item` shown as pressed.
-    pub fn with_active(self, item: Option<StatusItem>) -> Self {
+    /// The bar with the item of `menu`, the open menu, shown as pressed.
+    pub fn with_active(self, menu: Option<MenuKind>) -> Self {
         Self {
-            active: item,
+            active: menu,
             ..self
         }
     }
@@ -244,7 +419,6 @@ impl StatusBar {
     pub fn draw(
         &self,
         stats: &Stats,
-        datetime: &str,
         palette: &Palette,
         rainbow: bool,
     ) -> (Vec<UiRect>, Vec<UiText>) {
@@ -285,7 +459,11 @@ impl StatusBar {
             ));
         }
         // Behind the item, one gap wide on each side.
-        if let Some(slot) = self.slots.iter().find(|s| Some(s.item) == self.active) {
+        if let Some(slot) = self
+            .slots
+            .iter()
+            .find(|s| self.active.is_some() && menu_of(s.item) == self.active)
+        {
             let pad = gap / 2.0;
             out.rects.push(rect(
                 (slot.x - pad).max(0.0),
@@ -302,93 +480,45 @@ impl StatusBar {
             } else {
                 colors
             };
-            self.draw_item(&mut out, slot.item, slot.x, stats, datetime, &colors);
+            self.draw_slot(&mut out, slot, stats, &colors);
         }
         (out.rects, out.texts)
     }
 
-    fn draw_item(
-        &self,
-        out: &mut Output,
-        item: StatusItem,
-        x: f32,
-        stats: &Stats,
-        datetime: &str,
-        colors: &Colors,
-    ) {
+    /// Draw the parts of `slot`, left to right.
+    fn draw_slot(&self, out: &mut Output, slot: &Slot, stats: &Stats, colors: &Colors) {
         let cw = self.metrics.small.width as f32;
         let text_y = self.top + self.padding;
-        let text = |cells: usize, text: String, color: Rgb, out: &mut Output| {
-            out.texts
-                .push(UiText::new((x + cells as f32 * cw).floor(), text_y, text, color).small());
-        };
-        let graph_x = x + CONTENT as f32 * cw;
-        let after_graph = CONTENT + GRAPH_CELLS + 1;
-        let latest = &stats.latest;
-        match item {
-            StatusItem::Cpu => {
-                self.cpu_icon(out, x, colors);
-                self.sparkline(out, graph_x, &stats.cpu, 100.0, colors);
-                let value = latest.cpu.map_or("--".into(), |cpu| format!("{cpu:.0}%"));
-                text(after_graph, format!("{value:>4}"), colors.value, out);
+        let mut cell = 0;
+        for part in &slot.parts {
+            let x = slot.x + cell as f32 * cw;
+            match part {
+                Part::Icon(icon) => match *icon {
+                    Icon::Cpu => self.cpu_icon(out, x, colors),
+                    Icon::Memory => self.memory_icon(out, x, colors),
+                    Icon::Network => self.network_icon(out, x, colors),
+                    Icon::Clock => self.clock_icon(out, x, colors),
+                    Icon::Menu => self.menu_icon(out, x, colors),
+                    Icon::Shell => self.shell_icon(out, x, colors),
+                    Icon::Battery { level, charging } => {
+                        self.battery_icon(out, x, level, charging, colors);
+                    }
+                },
+                Part::Gap(_) => {}
+                Part::Arrow { glyph, cells } => self.arrow(out, x, *cells, glyph, colors.label),
+                Part::Graph(graph) => match graph {
+                    Graph::Cpu => self.sparkline(out, x, &stats.cpu, 100.0, colors),
+                    Graph::Memory => self.sparkline(out, x, &stats.memory, 100.0, colors),
+                    Graph::Battery => self.sparkline(out, x, &stats.battery, 100.0, colors),
+                    Graph::Network => self.network_graph(out, x, stats, colors),
+                },
+                Part::Text { text, color, .. } => {
+                    let color = color.unwrap_or(colors.value);
+                    out.texts
+                        .push(UiText::new(x.floor(), text_y, text.clone(), color).small());
+                }
             }
-            StatusItem::Memory => {
-                self.memory_icon(out, x, colors);
-                self.sparkline(out, graph_x, &stats.memory, 100.0, colors);
-                let value = latest.memory.map_or("--".into(), |m| format_gib(m.used));
-                text(after_graph, format!("{value:>5}"), colors.value, out);
-            }
-            StatusItem::Network => {
-                // Download left of the graph, upload right of it.
-                let graph = CONTENT + 6;
-                let up_x = graph + GRAPH_CELLS + 1;
-                self.network_icon(out, x, colors);
-                self.network_graph(out, x + graph as f32 * cw, stats, colors);
-                let (down, up) = latest.network.map_or(("--".into(), "--".into()), |net| {
-                    (format_rate(net.down), format_rate(net.up))
-                });
-                let arrow_x = |cells: usize| x + cells as f32 * cw;
-                self.arrow(out, arrow_x(CONTENT), 1, "↓", colors.label);
-                text(CONTENT + 1, format!("{down:>4}"), colors.value, out);
-                self.arrow(out, arrow_x(up_x), 1, "↑", colors.label);
-                text(up_x + 1, format!("{up:>4}"), colors.value, out);
-            }
-            StatusItem::Battery => {
-                let Some(battery) = latest.battery else {
-                    return;
-                };
-                self.battery_icon(out, x, battery.level, battery.plugged_in, colors);
-                self.sparkline(out, graph_x, &stats.battery, 100.0, colors);
-                let level = format!("{:.0}%", battery.level);
-                text(after_graph, format!("{level:>4}"), colors.value, out);
-            }
-            StatusItem::Datetime => {
-                self.clock_icon(out, x, colors);
-                text(CONTENT, datetime.to_owned(), colors.value, out);
-            }
-            StatusItem::Actions => {
-                self.menu_icon(out, x, colors);
-                text(CONTENT, ACTIONS_LABEL.into(), colors.value, out);
-            }
-            StatusItem::Shell => {
-                self.shell_icon(out, x, colors);
-                text(CONTENT, self.shell.clone(), colors.value, out);
-            }
-            StatusItem::Update => {
-                let Some(version) = &stats.update else {
-                    return;
-                };
-                self.arrow(out, x, ICON_CELLS, "↑", colors.label);
-                text(CONTENT, version.clone(), colors.value, out);
-            }
-            StatusItem::Agents => {
-                let Some((summary, color)) = &stats.agents else {
-                    return;
-                };
-                text(0, "●".into(), *color, out);
-                text(CONTENT, summary.clone(), colors.value, out);
-            }
-            StatusItem::Spring => {}
+            cell += part.cells();
         }
     }
 
@@ -766,32 +896,6 @@ fn hsl(hue: f32, saturation: f32, lightness: f32) -> Rgb {
     }
 }
 
-/// Width of an item in cells. Values have a fixed width so items don't
-/// shift as the numbers change.
-fn item_cells(item: StatusItem, datetime: &str, shell: &str, stats: &Stats) -> usize {
-    match item {
-        // icon graph " 100%"
-        StatusItem::Cpu => CONTENT + GRAPH_CELLS + 1 + 4,
-        // icon graph " 12.3G"
-        StatusItem::Memory => CONTENT + GRAPH_CELLS + 1 + 5,
-        // icon "↓1.2M " graph " ↑ 30K"
-        StatusItem::Network => CONTENT + GRAPH_CELLS + 1 + 5 + 1 + 5,
-        // icon graph " 100%"
-        StatusItem::Battery => CONTENT + GRAPH_CELLS + 1 + 4,
-        // icon "Fri 25 Sep 10:50"
-        StatusItem::Datetime => CONTENT + datetime.width(),
-        // icon "Actions"
-        StatusItem::Actions => CONTENT + ACTIONS_LABEL.width(),
-        // icon "PowerShell 7"
-        StatusItem::Shell => CONTENT + shell.width(),
-        // icon "0.1.6"
-        StatusItem::Update => CONTENT + stats.update.as_deref().map_or(0, str::width),
-        // "●" "1 blocked · 2 working"
-        StatusItem::Agents => CONTENT + stats.agents.as_ref().map_or(0, |(t, _)| t.width()),
-        StatusItem::Spring => 0,
-    }
-}
-
 /// Left edges of the items among `pieces`, one per item. Items are a gap
 /// apart; springs share the space that is left over evenly. Without
 /// springs, the items fill from the left. If they don't fit, items are
@@ -1064,7 +1168,7 @@ mod tests {
         assert_eq!(bar.item_at(90.0), None);
         assert_eq!(bar.item_at(995.0 - 40.0), Some(StatusItem::Datetime));
         let palette = Palette::new(Rgb::default(), Rgb::default());
-        let (_, texts) = bar.draw(&stats, "12:34", &palette, false);
+        let (_, texts) = bar.draw(&stats, &palette, false);
         assert!(texts.iter().any(|t| t.text == "0.1.6"));
     }
 
@@ -1080,29 +1184,97 @@ mod tests {
         assert_eq!(bar.item_at(10.0), Some(Actions));
         assert_eq!(bar.item_at(109.0), Some(Actions));
         assert_eq!(bar.item_at(110.0), None);
-        let (_, texts) = bar.draw(&stats, "12:34", &palette, false);
+        let (_, texts) = bar.draw(&stats, &palette, false);
         assert!(texts.iter().any(|t| t.text == "Actions"));
 
         // Pressed: a background one gap wider than the item, and only then.
         let pressed = mix(palette.bar, WHITE, 0.14);
         let backgrounds = |bar: &StatusBar| {
-            let (rects, _) = bar.draw(&stats, "12:34", &palette, false);
+            let (rects, _) = bar.draw(&stats, &palette, false);
             rects
                 .into_iter()
                 .filter(|r| r.color == pressed)
                 .collect::<Vec<_>>()
         };
         assert!(backgrounds(&bar).is_empty());
-        let shown = bar.clone().with_active(Some(Actions));
+        let shown = bar.clone().with_active(Some(MenuKind::Actions));
         let rects = backgrounds(&shown);
         assert_eq!(rects.len(), 1);
         assert_eq!((rects[0].x, rects[0].width), (0.0, 120.0));
-        // An item that isn't shown can't be pressed.
-        assert!(backgrounds(&bar.clone().with_active(Some(StatusItem::Battery))).is_empty());
+        // An item that isn't shown can't be pressed, nor a menu without one.
+        assert!(backgrounds(&bar.clone().with_active(Some(MenuKind::Shells))).is_empty());
+        assert!(backgrounds(&bar.clone().with_active(Some(MenuKind::Tabs))).is_empty());
 
         let items = arranged(&[Cpu, Datetime]);
         let bar = StatusBar::new(1000.0, 0.0, &items, &stats, "12:34", "", METRICS);
         assert_eq!(bar.item_bounds(Actions), None);
+    }
+
+    #[test]
+    fn drawn_extent_matches_the_reserved_width() {
+        use StatusItem::*;
+        let mut stats = stats(true);
+        stats.set_update(Some("0.1.6".into()));
+        stats.set_agents(Some(("1 blocked".into(), Rgb { r: 200, g: 0, b: 0 })));
+        let palette = Palette::new(BLACK, WHITE);
+        let cw = METRICS.small.width as f32;
+        for item in [
+            Cpu, Memory, Network, Battery, Datetime, Actions, Shell, Update, Agents,
+        ] {
+            let bar = StatusBar::new(
+                1000.0,
+                0.0,
+                &[item],
+                &stats,
+                "12:34",
+                "PowerShell 7",
+                METRICS,
+            );
+            let slot = &bar.slots[0];
+            let end = slot.x + slot.width;
+            let (rects, texts) = bar.draw(&stats, &palette, false);
+            // The first rect is the bar's background.
+            for r in &rects[1..] {
+                assert!(r.x + r.width <= end, "{item:?}: {r:?} past {end}");
+            }
+            let right = |t: &UiText| t.x + t.text.width() as f32 * cw;
+            for t in &texts {
+                assert!(right(t) <= end, "{item:?}: {t:?} past {end}");
+            }
+            let last = texts.last().expect("a text");
+            assert_eq!(right(last), end, "{item:?} ends with its text");
+        }
+    }
+
+    #[test]
+    fn clicks_map_to_actions() {
+        use StatusItem::*;
+        let cases = [
+            (Actions, Some(Action::OpenActionsMenu)),
+            (Shell, Some(Action::OpenShellMenu)),
+            (Agents, Some(Action::OpenAgentsMenu)),
+            (Update, Some(Action::OpenUpdateMenu)),
+            (Cpu, None),
+            (Memory, None),
+            (Network, None),
+            (Battery, None),
+            (Datetime, None),
+            (Spring, None),
+        ];
+        for (item, action) in cases {
+            assert_eq!(click_action(item), action, "{item:?}");
+        }
+        let mut stats = stats(true);
+        stats.set_update(Some("0.1.6".into()));
+        stats.set_agents(Some(("1 blocked".into(), Rgb::default())));
+        let items = [
+            Cpu, Memory, Network, Battery, Datetime, Actions, Shell, Update, Agents,
+        ];
+        let bar = StatusBar::new(2000.0, 0.0, &items, &stats, "12:34", "sh", METRICS);
+        assert_eq!(bar.slots.len(), items.len());
+        for slot in &bar.slots {
+            assert_eq!(bar.item_at(slot.x), Some(slot.item));
+        }
     }
 
     #[test]
@@ -1121,7 +1293,7 @@ mod tests {
         );
         // Icon, space and "PowerShell 7" (15 cells) after the one-cell margin.
         assert_eq!(bar.item_bounds(Shell), Some((10.0, 150.0)));
-        let (_, texts) = bar.draw(&stats, "12:34", &Palette::new(BLACK, WHITE), false);
+        let (_, texts) = bar.draw(&stats, &Palette::new(BLACK, WHITE), false);
         assert!(texts.iter().any(|t| t.text == "PowerShell 7"));
     }
 
@@ -1146,7 +1318,7 @@ mod tests {
         );
         assert_eq!(bar.height, 28.0);
         let palette = Palette::new(BLACK, WHITE);
-        let (rects, texts) = bar.draw(&stats, "12:34", &palette, false);
+        let (rects, texts) = bar.draw(&stats, &palette, false);
         let texts: Vec<&str> = texts.iter().map(|t| t.text.as_str()).collect();
         for expected in [" 50%", " 4.0G", "2.0K", "  0K", " 80%", "12:34"] {
             assert!(texts.contains(&expected), "{expected:?} in {texts:?}");
@@ -1167,7 +1339,7 @@ mod tests {
             let count = |items: &[StatusItem]| {
                 let stats = stats(false);
                 let bar = StatusBar::new(1200.0, 0.0, items, &stats, "12:34", "", METRICS);
-                let (rects, _) = bar.draw(&stats, "12:34", &palette, rainbow);
+                let (rects, _) = bar.draw(&stats, &palette, rainbow);
                 rects.iter().filter(|r| r.color == separator).count()
             };
             assert_eq!(count(&[Cpu, Memory, Spring, Datetime]), 1);
@@ -1192,7 +1364,7 @@ mod tests {
         let stats = stats(false);
         let items = [Cpu, Memory, Datetime];
         let bar = StatusBar::new(1200.0, 0.0, &items, &stats, "12:34", "", METRICS);
-        let (_, texts) = bar.draw(&stats, "12:34", &Palette::new(bg, fg), rainbow);
+        let (_, texts) = bar.draw(&stats, &Palette::new(bg, fg), rainbow);
         texts.iter().map(|t| t.color).collect()
     }
 

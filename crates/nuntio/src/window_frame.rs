@@ -202,7 +202,7 @@ impl WindowState {
             let datetime = datetime(config);
             if let Some(bar) = self.status_bar(config, stats, &datetime) {
                 let rainbow = config.status_bar.rainbow;
-                overlay.add(bar.draw(stats, &datetime, palette, rainbow));
+                overlay.add(bar.draw(stats, palette, rainbow));
             }
         }
 

@@ -4,8 +4,8 @@
 use std::path::Path;
 use std::time::Instant;
 
+use nuntio_config::OptionAsMeta;
 use nuntio_config::detect;
-use nuntio_config::{OptionAsMeta, StatusItem};
 use nuntio_term::{GridPoint, PasteSource, SelectionKind, TermMode};
 use winit::dpi::PhysicalPosition;
 use winit::event::{Modifiers, MouseButton};
@@ -27,6 +27,7 @@ use crate::pane_tree::Axis;
 use crate::paste::{self, Delivery, Plan};
 use crate::shell_words::path_word;
 use crate::shells::{self, Launch};
+use crate::status_bar;
 use crate::tab_bar::BarHit;
 use crate::tabs::Placement;
 use crate::update;
@@ -702,24 +703,13 @@ impl Core {
             return;
         }
         let left = button == Button::Left;
-        match state.status_item_at(&self.config, &self.stats, pos) {
-            Some(StatusItem::Update) if left => {
-                self.open_update_menu(state, false);
-                return;
-            }
-            Some(StatusItem::Actions) if left => {
-                self.run_action(state, Action::OpenActionsMenu);
-                return;
-            }
-            Some(StatusItem::Shell) if left => {
-                self.run_action(state, Action::OpenShellMenu);
-                return;
-            }
-            Some(StatusItem::Agents) if left => {
-                self.run_action(state, Action::OpenAgentsMenu);
-                return;
-            }
-            _ => {}
+        if left
+            && let Some(action) = state
+                .status_item_at(&self.config, &self.stats, pos)
+                .and_then(status_bar::click_action)
+        {
+            self.run_action(state, action);
+            return;
         }
         if state.search_bar_contains(&self.config, pos)
             || state.status_bar_contains(&self.config, pos)
@@ -1027,17 +1017,12 @@ impl Core {
         let frame_icon = state.resize_edge(pos).map(resize_cursor).or(divider_icon);
         let in_terminal = bar_hit.is_none() && frame_icon.is_none();
         let over_link = state.mouse.hover_link.is_some();
-        let over_update = bar_hit == Some(BarHit::Update)
-            || matches!(
-                state.status_item_at(&self.config, &self.stats, pos),
-                Some(
-                    StatusItem::Update
-                        | StatusItem::Actions
-                        | StatusItem::Shell
-                        | StatusItem::Agents
-                )
-            );
-        state.window.set_cursor(if over_link || over_update {
+        let over_clickable = bar_hit == Some(BarHit::Update)
+            || state
+                .status_item_at(&self.config, &self.stats, pos)
+                .and_then(status_bar::click_action)
+                .is_some();
+        state.window.set_cursor(if over_link || over_clickable {
             CursorIcon::Pointer
         } else if in_terminal {
             CursorIcon::Text
