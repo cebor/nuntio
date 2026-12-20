@@ -97,3 +97,17 @@ Keep pure logic (tabs, pane tree, tab bar layout, key/mouse encoding, config par
 - If nuntio "crashes" under WSLg, check `/mnt/wslg/stderr.log` for a Weston segfault first.
 - Started without a terminal, logs go to `~/.cache/nuntio/nuntio.log` (`~/Library/Caches/nuntio/nuntio.log` on macOS), the previous run's to `nuntio.old.log` next to it; with a terminal they go to stderr. `cargo xtask drive` runs log to `target/nuntio-debug/nuntio.log` (`drive log`).
 - On Windows, WSL panes run the Linux helper `nuntio-wsl` (crate `crates/nuntio-wsl`) through `wsl.exe` with plain pipes, so they get a real Linux PTY instead of ConPTY, whose built-in version puts inline images at the wrong place. Windows packages ship it next to the exe; on Windows, `cargo build` (also check/clippy/test, so `drive start` too) cross-builds it from `crates/nuntio/build.rs` into `target/<profile>` when `rustup target add x86_64-unknown-linux-musl` is installed, and otherwise only prints a cargo warning. Without it, or if it doesn't start, WSL panes fall back to ConPTY. Native panes (cmd, PowerShell) always use ConPTY and get no `PI_FORCE_IMAGE_PROTOCOL`.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in GitHub Issues of cebor/nuntio (gh CLI). See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default labels: needs-triage, needs-info, ready-for-agent, ready-for-human, wontfix. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
