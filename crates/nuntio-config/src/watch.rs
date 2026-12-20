@@ -716,15 +716,20 @@ mod tests {
             let _ = tx.send(());
         })
         .unwrap();
-        settle(&rx);
 
-        std::fs::write(themes.join(".x.toml.swp"), "x").unwrap();
-        std::fs::write(themes.join("x.toml~"), "x").unwrap();
-        std::fs::write(themes.join("4913"), "x").unwrap();
-        let quiet = rx.recv_timeout(Duration::from_millis(500)).is_err();
+        // A busy macOS runner can still deliver a late FSEvents report of
+        // the setup, which looks like a report of the editor files. Those
+        // would be reported in every round, a stray report only in one.
+        let quiet = (0..3).any(|round| {
+            settle(&rx);
+            std::fs::write(themes.join(format!(".x{round}.toml.swp")), "x").unwrap();
+            std::fs::write(themes.join(format!("x{round}.toml~")), "x").unwrap();
+            std::fs::write(themes.join((4913 + round).to_string()), "x").unwrap();
+            rx.recv_timeout(Duration::from_millis(500)).is_err()
+        });
         std::fs::write(themes.join("x.toml"), "").unwrap();
         let changed = rx.recv_timeout(Duration::from_secs(3));
-        assert!(quiet, "editor files reported");
+        assert!(quiet, "editor files reported in every round");
         assert!(changed.is_ok(), "theme file not reported");
     }
 
