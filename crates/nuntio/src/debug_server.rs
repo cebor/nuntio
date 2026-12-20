@@ -440,9 +440,7 @@ impl Core {
                     .window
                     .request_inner_size(PhysicalSize::new(width, height))
                 {
-                    state.renderer.resize(size.width, size.height);
-                    state.resize_terms(&self.config);
-                    state.show_resize();
+                    state.resized(&self.config, size);
                 }
                 state.window.request_redraw();
                 Ok(Reply::ok(json!({})))

@@ -382,7 +382,7 @@ impl Core {
         state.tabs.open(TabContent::new(pane), placement);
         state.close_tab_menu();
         state.attention_requested = false;
-        state.hold_reveal(id, Instant::now());
+        state.pacing.hold_reveal(id, Instant::now());
         state.reset_focus_state();
         // The first extra tab may show the tab bar and shrink the grid.
         state.resize_terms(&self.config);
@@ -421,7 +421,7 @@ impl Core {
         }
         content.panes.push(pane);
         state.focus_pane(new);
-        state.hold_reveal(new, Instant::now());
+        state.pacing.hold_reveal(new, Instant::now());
         state.resize_terms(&self.config);
     }
 

@@ -6,6 +6,7 @@ mod app;
 mod banner;
 mod command;
 mod event;
+mod frame_pacing;
 mod ime;
 mod input;
 mod kitty_keys;

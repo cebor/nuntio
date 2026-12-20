@@ -21,6 +21,7 @@ use winit::window::{Theme as WindowTheme, Window, WindowAttributes, WindowId};
 use crate::actions::Bindings;
 use crate::banner::{Banner, Severity, Topic};
 use crate::event::{ClipboardPaste, MenuCommand, PaneId, Pasted, UserEvent};
+use crate::frame_pacing::Gate;
 use crate::input::KeyPress;
 use crate::link::{self, Target};
 use crate::render_health::{GpuProbe, HealthAction, STALL_LIMIT};
@@ -1102,24 +1103,23 @@ impl Core {
     fn redraw_requested(&mut self, state: &mut WindowState, event_loop: &ActiveEventLoop) {
         // Keep the link underline on the text under the pointer.
         self.refresh_hover_link(state);
-        // The previous frame stays up while a new pane starts.
-        if state.reveal_holds(Instant::now()) {
-            return;
-        }
-        // Output still arriving gets its frame once it pauses (`run_timers`); a
-        // frame now could show a line half-written, with the cursor inside it.
-        // A resized window is drawn anyway (`show_resize`).
-        if state.output_holds() {
-            return;
-        }
-        // A busy or stuck GPU gets the frame when `run_timers` asks for it;
-        // drawing now would block the event loop on it.
-        if state.health.holds(Instant::now()) {
+        // The previous frame stays up while a new pane starts. Output still
+        // arriving gets its frame once it pauses (`run_timers`); a frame now
+        // could show a line half-written, with the cursor inside it, but a
+        // resized window is drawn anyway. A busy or stuck GPU gets the frame
+        // when `run_timers` asks for it; drawing now would block the event
+        // loop on it.
+        let now = Instant::now();
+        if state
+            .pacing
+            .gate(now, state.content().focused, &state.health)
+            != Gate::Draw
+        {
             return;
         }
         let status = self.redraw(state);
         if status == FrameStatus::Presented {
-            state.frame_presented();
+            state.pacing.presented();
         }
         match state.health.on_frame(status, Instant::now()) {
             HealthAction::Nothing | HealthAction::Defer => {}
@@ -1242,9 +1242,7 @@ impl Core {
                 if active {
                     // A held new pane is drawn once its output pauses; other
                     // output once a line written in pieces is complete.
-                    if !state.reveal_output(pane, now) {
-                        state.output_arrived(now);
-                    }
+                    state.pane_output(pane, now);
                 } else if let Some(tab) = state.tabs.get_mut(index)
                     && !tab.activity
                 {
@@ -1313,32 +1311,19 @@ impl Core {
     ) {
         match event {
             WindowEvent::CloseRequested => self.request_close(state, CloseTarget::Window),
-            // Minimized: keep the grids, don't reflow to a tiny size. Windows
-            // reports 0x0 or the size of the minimized caption (160x28).
-            WindowEvent::Resized(size)
-                if window::is_layout_frozen(
-                    size.width,
-                    size.height,
-                    state.window.is_minimized(),
-                ) => {}
             WindowEvent::Resized(size) => {
-                // A resized window needs a fresh frame right away.
-                state.reveal = None;
-                state.close_menu();
-                state.retry_renderer();
-                state.renderer.resize(size.width, size.height);
-                state.resize_terms(&self.config);
-                state.show_resize();
-                // Windows shows each step of a drag at its next composition; a frame
-                // drawn only at the following WM_PAINT comes too late and leaves the
-                // window's edges uncovered.
-                #[cfg(windows)]
-                self.redraw_requested(state, event_loop);
-                #[cfg(not(windows))]
-                state.window.request_redraw();
+                if state.resized(&self.config, size) {
+                    // Windows shows each step of a drag at its next composition; a
+                    // frame drawn only at the following WM_PAINT comes too late and
+                    // leaves the window's edges uncovered.
+                    #[cfg(windows)]
+                    self.redraw_requested(state, event_loop);
+                    #[cfg(not(windows))]
+                    state.window.request_redraw();
+                }
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                state.reveal = None;
+                state.pacing.cancel_reveal();
                 state.invalidate_ime_area();
                 state.apply_font(&self.config, self.font_size, scale_factor);
             }

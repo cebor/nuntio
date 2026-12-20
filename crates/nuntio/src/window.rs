@@ -17,6 +17,7 @@ use winit::window::{Fullscreen, Window};
 use crate::actions::Bindings;
 use crate::banner::Banner;
 use crate::event::PaneId;
+use crate::frame_pacing::FramePacing;
 use crate::input;
 use crate::menu::{Anchor, Menu, MenuEntry, MenuKind, MenuSection, UpdateStage, View};
 use crate::mux::MuxPane;
@@ -48,18 +49,6 @@ const BLINK_INTERVAL: Duration = Duration::from_millis(530);
 const TITLEBAR_HEIGHT: f64 = 28.0;
 /// How long a tab title is reused before the process info is read again.
 const TITLE_REFRESH: Duration = Duration::from_millis(250);
-/// A new pane is shown once its output has paused this long, so the shell's
-/// startup output (a greeting, the prompt) appears in one frame.
-const REVEAL_QUIET: Duration = Duration::from_millis(20);
-/// Output is drawn once it has paused this long, so a line a program writes
-/// in pieces (curl's progress bar) appears whole instead of half-written with
-/// the cursor inside it.
-const OUTPUT_QUIET: Duration = Duration::from_millis(4);
-/// Latest time output is drawn after its first wakeup, however long the
-/// program keeps writing: about one frame at 60 Hz.
-const OUTPUT_MAX: Duration = Duration::from_millis(16);
-/// Latest time a new pane is shown, however busy or silent its shell is.
-const REVEAL_MAX: Duration = Duration::from_millis(300);
 /// Cells a pane grows or shrinks per resize shortcut, so each press is
 /// clearly visible.
 const RESIZE_STEP_CELLS: u32 = 2;
@@ -67,130 +56,6 @@ const RESIZE_STEP_CELLS: u32 = 2;
 /// size (a shell reprints its prompt on SIGWINCH, ConPTY repaints), not
 /// activity worth marking its tab for.
 const RESIZE_REDRAW: Duration = Duration::from_secs(1);
-/// Holds back frames after a new tab or split opens, until its shell has
-/// drawn its first screen. Otherwise the window flashes the empty pane and
-/// then the startup output line by line, as each read of the pty is drawn.
-#[derive(Debug, Clone, Copy)]
-pub struct Reveal {
-    pane: PaneId,
-    /// Show the pane by then even if the shell is still busy.
-    deadline: Instant,
-    /// Output has arrived; show the pane unless more comes before then.
-    settle: Option<Instant>,
-}
-
-impl Reveal {
-    fn new(pane: PaneId, now: Instant) -> Self {
-        Self {
-            pane,
-            deadline: now + REVEAL_MAX,
-            settle: None,
-        }
-    }
-
-    /// Output from the held pane pushes the reveal back.
-    fn output(&mut self, now: Instant) {
-        self.settle = Some(now + REVEAL_QUIET);
-    }
-
-    /// When the pane is shown.
-    pub fn due(&self) -> Instant {
-        self.settle.map_or(self.deadline, |s| s.min(self.deadline))
-    }
-}
-
-/// Output of the active tab that has no frame yet. The frame waits until no
-/// output arrived for `OUTPUT_QUIET`, at most until `deadline`.
-#[derive(Debug, Clone, Copy)]
-pub struct HeldOutput {
-    /// Drawn by then however long the output goes on.
-    deadline: Instant,
-    /// When to look again whether more output arrived.
-    check: Instant,
-    /// The active tab's output generation at the last look.
-    generation: u64,
-}
-
-impl HeldOutput {
-    fn new(now: Instant, generation: u64) -> Self {
-        Self {
-            deadline: now + OUTPUT_MAX,
-            check: now + OUTPUT_QUIET,
-            generation,
-        }
-    }
-
-    /// When the hold is looked at next.
-    fn due(&self) -> Instant {
-        self.check
-    }
-
-    /// Look at the hold at its check time: true if the output paused (the
-    /// generation didn't change) or the deadline passed; otherwise wait
-    /// another `OUTPUT_QUIET`, never past the deadline.
-    fn settled(&mut self, now: Instant, generation: u64) -> bool {
-        if generation == self.generation || now >= self.deadline {
-            return true;
-        }
-        self.generation = generation;
-        self.check = (now + OUTPUT_QUIET).min(self.deadline);
-        false
-    }
-}
-
-/// Holds frames back while the active tab's output is still arriving
-/// (`HeldOutput`), except the first frame after the window was resized.
-#[derive(Debug, Default)]
-struct OutputHold {
-    output: Option<HeldOutput>,
-    /// The window changed size and no frame has shown it yet. The frame on
-    /// screen is stretched or cut off and a drag must be followed live, so
-    /// the next frame is drawn even with output held.
-    resize_unshown: bool,
-}
-
-impl OutputHold {
-    /// Output arrived: hold frames until it pauses. A running hold keeps
-    /// its deadline.
-    fn output_arrived(&mut self, now: Instant, generation: u64) {
-        if self.output.is_none() {
-            self.output = Some(HeldOutput::new(now, generation));
-        }
-    }
-
-    /// The window changed size: draw its next frame at once.
-    fn resized(&mut self) {
-        self.resize_unshown = true;
-    }
-
-    /// A frame was presented: it showed the current size.
-    fn presented(&mut self) {
-        self.resize_unshown = false;
-    }
-
-    /// Frames wait for the held output to pause.
-    fn holds(&self) -> bool {
-        self.output.is_some() && !self.resize_unshown
-    }
-
-    /// When held output is looked at next.
-    fn due(&self) -> Option<Instant> {
-        self.output.map(|held| held.due())
-    }
-
-    /// Look at held output at `now`: true once it paused or hit its
-    /// deadline; then it gets its frame. Unrelated to `resize_unshown`.
-    fn settled(&mut self, now: Instant, generation: u64) -> bool {
-        let settled = self
-            .output
-            .as_mut()
-            .is_some_and(|held| held.settled(now, generation));
-        if settled {
-            self.output = None;
-        }
-        settled
-    }
-}
 
 pub struct Pane {
     pub id: PaneId,
@@ -481,11 +346,9 @@ pub struct WindowState {
     /// A frame showed cached tab titles; redraw once they expire so they
     /// catch up with the processes.
     pub title_refresh: Option<Instant>,
-    /// Output of the active tab waiting until it pauses, and whether a
-    /// resize still needs its frame.
-    output_hold: OutputHold,
-    /// A new pane waiting for its shell's first screen; frames are held.
-    pub reveal: Option<Reveal>,
+    /// What holds frames back: a new pane's first screen, output still
+    /// arriving (`health` holds them for a busy GPU).
+    pub pacing: FramePacing,
     /// Cell the IME candidate window was last anchored to.
     ime_cell: Option<(u32, u32)>,
     /// The status bar as of the last new sample, to skip redraws that
@@ -538,8 +401,7 @@ impl WindowState {
             health: RenderHealth::default(),
             attention_requested: false,
             title_refresh: None,
-            output_hold: OutputHold::default(),
-            reveal: None,
+            pacing: FramePacing::default(),
             ime_cell: None,
             status_drawn: None,
             title: String::new(),
@@ -553,15 +415,6 @@ impl WindowState {
 
     pub fn content(&self) -> &TabContent {
         &self.tabs.active().content
-    }
-
-    /// The output generations of the active tab's panes, summed: changes
-    /// when any of them had output.
-    fn active_output_generation(&self) -> u64 {
-        self.content()
-            .panes
-            .iter()
-            .fold(0, |sum, p| sum.wrapping_add(p.term.output_generation()))
     }
 
     pub fn content_mut(&mut self) -> &mut TabContent {
@@ -599,62 +452,33 @@ impl WindowState {
         })
     }
 
-    /// Keep showing the current frame until `pane`, the new focused pane,
-    /// has drawn its first screen.
-    pub fn hold_reveal(&mut self, pane: PaneId, now: Instant) {
-        self.reveal = Some(Reveal::new(pane, now));
-    }
-
-    /// Output from `pane`. True if it is the held pane, which is then
-    /// ready for the next wakeup without being drawn.
-    pub fn reveal_output(&mut self, pane: PaneId, now: Instant) -> bool {
-        match &mut self.reveal {
-            Some(reveal) if reveal.pane == pane => {
-                reveal.output(now);
-                if let Some(p) = self.content().pane(pane) {
-                    p.term.ack_wakeup();
-                }
-                true
+    /// Output from `pane` of the active tab: pushes a reveal of that pane
+    /// back (its wakeup is acknowledged, so its next output wakes the app),
+    /// or holds the frame until the output pauses (`run_timers`).
+    pub fn pane_output(&mut self, pane: PaneId, now: Instant) {
+        if self.pacing.reveal_output(pane, now) {
+            if let Some(p) = self.content().pane(pane) {
+                p.term.ack_wakeup();
             }
-            _ => false,
+        } else {
+            let generation = output_generation(self.content());
+            self.pacing.output_arrived(now, generation);
         }
     }
 
-    /// Output arrived in the active tab: hold its frame until the output
-    /// pauses (`run_timers`). Later wakeups keep the hold that is running.
-    pub fn output_arrived(&mut self, now: Instant) {
-        let generation = self.active_output_generation();
-        self.output_hold.output_arrived(now, generation);
-    }
-
-    /// Output is still arriving and the window wasn't resized since the
-    /// last frame: frames wait until the output pauses.
-    pub fn output_holds(&self) -> bool {
-        self.output_hold.holds()
-    }
-
-    /// The window changed size: its next frame is drawn even while output is
-    /// held, so the content follows a drag of the window edge.
-    pub fn show_resize(&mut self) {
-        self.output_hold.resized();
-    }
-
-    /// A frame reached the screen.
-    pub fn frame_presented(&mut self) {
-        self.output_hold.presented();
-    }
-
-    /// Whether frames are still held back. Ends the hold once it is due,
-    /// or once the held pane is no longer the focused one.
-    pub fn reveal_holds(&mut self, now: Instant) -> bool {
-        let Some(reveal) = self.reveal else {
+    /// The window now has `size`: fit renderer and terminals; the next frame
+    /// shows it at once. False (nothing done) while the layout is frozen
+    /// (minimized: keep the grids, don't reflow to a tiny size).
+    pub fn resized(&mut self, config: &Config, size: PhysicalSize<u32>) -> bool {
+        if is_layout_frozen(size.width, size.height, self.window.is_minimized()) {
             return false;
-        };
-        let holds = now < reveal.due() && self.content().focused == reveal.pane;
-        if !holds {
-            self.reveal = None;
         }
-        holds
+        self.pacing.resized();
+        self.close_menu();
+        self.retry_renderer();
+        self.renderer.resize(size.width, size.height);
+        self.resize_terms(config);
+        true
     }
 
     fn scale(&self) -> f64 {
@@ -1345,30 +1169,25 @@ impl WindowState {
             self.window.request_redraw();
         }
         self.step_autoscroll(config, now);
-        if self.reveal.is_some() && !self.reveal_holds(now) {
+        let content = &self.tabs.active().content;
+        if self.pacing.tick(
+            now,
+            content.focused,
+            || output_generation(content),
+            &mut self.health,
+        ) {
             self.window.request_redraw();
-        }
-        if self.output_hold.due().is_some_and(|due| now >= due) {
-            let generation = self.active_output_generation();
-            if self.output_hold.settled(now, generation) {
-                self.window.request_redraw();
-            }
         }
         if self.mouse.link_press.run_timer(now) {
             // The redraw refreshes the link, which asks the multiplexer now.
             self.window.request_redraw();
         }
-        if self.health.redraw_due(now) {
-            self.window.request_redraw();
-        }
         [
-            self.reveal.map(|reveal| reveal.due()),
             self.blink.active.then_some(self.blink.next_toggle),
             self.title_refresh,
-            self.output_hold.due(),
             self.mouse.autoscroll.map(|scroll| scroll.next),
             self.mouse.link_press.due(),
-            self.health.next_wakeup(),
+            self.pacing.next_deadline(&self.health),
         ]
         .into_iter()
         .flatten()
@@ -1436,9 +1255,18 @@ fn window_size(
     (width.ceil() as u32, height.ceil() as u32)
 }
 
+/// The output generations of a tab's panes, summed: changes when any of
+/// them had output.
+fn output_generation(content: &TabContent) -> u64 {
+    content
+        .panes
+        .iter()
+        .fold(0, |sum, p| sum.wrapping_add(p.term.output_generation()))
+}
+
 /// A zero-sized or minimized window has no usable layout; Windows reports
-/// 0x0 or 160x28 when minimized.
-pub fn is_layout_frozen(width: u32, height: u32, minimized: Option<bool>) -> bool {
+/// 0x0 or the size of the minimized caption (160x28).
+fn is_layout_frozen(width: u32, height: u32, minimized: Option<bool>) -> bool {
     width == 0 || height == 0 || minimized == Some(true)
 }
 
@@ -1482,71 +1310,6 @@ mod tests {
         assert!(!title_shown(1, 0, a, a, false)); // background tab, no bar
         assert!(title_shown(1, 0, a, a, true)); // background tab, bar shown
         assert!(!title_shown(0, 0, b, a, true)); // unfocused pane
-    }
-
-    #[test]
-    fn reveal_waits_for_output_to_pause_but_not_forever() {
-        let now = Instant::now();
-        let mut reveal = Reveal::new(PaneId(1), now);
-        assert_eq!(reveal.due(), now + REVEAL_MAX, "silent shell");
-
-        let ms = Duration::from_millis;
-        reveal.output(now + ms(50));
-        assert_eq!(reveal.due(), now + ms(50) + REVEAL_QUIET);
-        reveal.output(now + ms(60));
-        assert_eq!(reveal.due(), now + ms(60) + REVEAL_QUIET, "more output");
-
-        reveal.output(now + REVEAL_MAX - ms(1));
-        assert_eq!(reveal.due(), now + REVEAL_MAX, "busy shell");
-    }
-
-    #[test]
-    fn held_output_waits_for_a_pause_but_not_past_its_deadline() {
-        let now = Instant::now();
-        let mut held = HeldOutput::new(now, 1);
-        assert_eq!(held.due(), now + OUTPUT_QUIET);
-        assert!(held.settled(now + OUTPUT_QUIET, 1), "output paused");
-
-        let mut held = HeldOutput::new(now, 1);
-        assert!(!held.settled(now + OUTPUT_QUIET, 2), "more output");
-        assert_eq!(held.due(), now + 2 * OUTPUT_QUIET);
-        assert!(held.settled(held.due(), 2), "then a pause");
-
-        let mut held = HeldOutput::new(now, 1);
-        let mut generation = 1;
-        let mut checks = 0;
-        loop {
-            generation += 1;
-            checks += 1;
-            let due = held.due();
-            if held.settled(due, generation) {
-                assert_eq!(due, now + OUTPUT_MAX, "endless output");
-                break;
-            }
-            assert!(checks < 4, "never drawn");
-        }
-    }
-
-    #[test]
-    fn a_resized_window_is_drawn_while_output_is_held() {
-        let now = Instant::now();
-        let mut hold = OutputHold::default();
-        hold.output_arrived(now, 1);
-        assert!(hold.holds(), "output still arriving");
-        hold.resized();
-        assert!(!hold.holds(), "the new size is drawn at once");
-        hold.output_arrived(now, 2);
-        assert!(
-            !hold.holds(),
-            "the shell's redraw for the new size doesn't hold it back"
-        );
-        hold.presented();
-        assert!(hold.holds(), "once shown, output holds frames again");
-        assert!(
-            hold.settled(now + OUTPUT_MAX, 3),
-            "held output still gets its frame"
-        );
-        assert!(!hold.holds());
     }
 
     #[test]

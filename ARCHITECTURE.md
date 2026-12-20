@@ -189,7 +189,7 @@ sequenceDiagram
 - Wakeups are coalesced: `wakeup_pending` is cleared by the next snapshot. DEC 2026 synchronized updates hold the wakeup until the update ends or `sync_timeout` fires.
 - No damage tracking: each frame copies the whole visible grid into a pooled `Snapshot` (`WindowState::shot_pool`); `Snapshot::refresh` resolves colors, selection and search highlights.
 - Frame assembly is in [`window_frame.rs`](crates/nuntio/src/window_frame.rs) (`with_frame`): pane snapshots; an overlay layer in the order tab bar, dividers, status bar, find bar, link hint, banner; a popup layer for menus. The result is `Frame { background, background_opacity, panes, rects, texts, popup_rects, popup_texts, corner_radius }`.
-- Reveal: a new tab or split keeps showing the old frame until the shell's output pauses or `REVEAL_MAX` passes (`reveal_holds`), so the user doesn't see a half-drawn prompt.
+- Reveal: a new tab or split keeps showing the old frame until the shell's output pauses or `REVEAL_MAX` passes, so the user doesn't see a half-drawn prompt. `FramePacing` ([`frame_pacing.rs`](crates/nuntio/src/frame_pacing.rs)) decides every frame in `Core::redraw_requested` (`gate`: reveal, then output still arriving, then a busy GPU) and when held frames are due (`tick`, `next_deadline`); every resize goes through `WindowState::resized`.
 
 ## Input path
 
