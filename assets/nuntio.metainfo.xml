@@ -46,6 +46,7 @@
   <!-- Newest first; add an entry with every version bump (checked by
        `cargo test -p xtask`). -->
   <releases>
+    <release version="0.3.13" date="2026-12-20"/>
     <release version="0.3.12" date="2026-12-20"/>
     <release version="0.3.11" date="2026-12-13"/>
     <release version="0.3.10" date="2026-11-28"/>
