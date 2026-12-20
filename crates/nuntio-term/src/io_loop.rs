@@ -14,12 +14,10 @@ use std::time::{Duration, Instant};
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{Term, TermMode};
-#[cfg(windows)]
-use alacritty_terminal::tty;
 use alacritty_terminal::vte::ansi::Processor;
 use polling::{Events, PollMode, Poller};
 
-use crate::backend::{Backend, BackendEvent};
+use crate::backend::{Backend, BackendEvent, Fallback};
 use crate::clipboard::{self, PasteEvents};
 use crate::image::{self, CellGeometry, ImageKey, ImageStore, TermImage};
 use crate::image_scan::{ImageRequest, ImageScanner, ScanEvent};
@@ -196,9 +194,9 @@ pub(crate) struct IoLoop {
     poll: Arc<Poller>,
     /// The pid of the process behind `pty`, shared with the pane; 0 if unknown.
     child_pid: Arc<AtomicU32>,
-    /// For a WSL pane: the same shell through ConPTY, if nuntio-wsl fails.
-    #[cfg(windows)]
-    fallback: Option<tty::Options>,
+    /// What takes over if the backend's helper fails: for a WSL pane, the
+    /// same shell through ConPTY.
+    fallback: Option<Fallback>,
     rx: mpsc::Receiver<Msg>,
     tx: mpsc::Sender<Msg>,
     term: Arc<FairMutex<Term<Listener>>>,
@@ -230,7 +228,7 @@ pub(crate) struct IoLoop {
 impl IoLoop {
     pub(crate) fn new(
         pty: Backend,
-        #[cfg(windows)] fallback: Option<tty::Options>,
+        fallback: Option<Fallback>,
         term: Arc<FairMutex<Term<Listener>>>,
         listener: Listener,
         reported_dir: Arc<Mutex<Option<ReportedDir>>>,
@@ -242,7 +240,6 @@ impl IoLoop {
         Ok(Self {
             poll: Arc::new(Poller::new()?),
             child_pid,
-            #[cfg(windows)]
             fallback,
             rx,
             tx,
@@ -372,10 +369,9 @@ impl IoLoop {
                     self.child_pid.store(0, Ordering::Relaxed);
                     break;
                 }
-                #[cfg(windows)]
                 Some(BackendEvent::HelperFailed(status)) => {
                     self.drain_after_exit(&mut buf);
-                    tracing::warn!(?status, "nuntio-wsl did not start, falling back to ConPTY");
+                    tracing::warn!(?status, "the helper did not start, falling back");
                     if self.fall_back(&poll, interest) {
                         more_output = false;
                         continue;
@@ -472,9 +468,7 @@ impl IoLoop {
             let limit = MAX_LOCKED_READ.min(buf.len());
             let n = match self.pty.read(&mut buf[..limit]) {
                 Ok(0) => {
-                    // On macOS the master reads 0 once the slave hung up.
-                    #[cfg(unix)]
-                    if matches!(self.pty, Backend::Pty(_)) {
+                    if self.pty.capabilities().eof_is_hangup {
                         self.hung_up = true;
                     }
                     break;
@@ -503,7 +497,9 @@ impl IoLoop {
             let images = &self.images;
             let child_pid = &self.child_pid;
             let remote = &self.remote;
-            let paste_events = paste_events_supported(&self.pty);
+            // Paste events need the program's output and nuntio's input
+            // unchanged.
+            let paste_events = !self.pty.capabilities().rewrites_stream;
             let mut input = PtyInput {
                 pty: &mut self.pty,
                 rx: &self.rx,
@@ -718,26 +714,25 @@ impl IoLoop {
         )
     }
 
-    /// Replace a failed nuntio-wsl with the same shell through ConPTY.
-    /// Returns false if there is no fallback or it didn't start either.
-    #[cfg(windows)]
+    /// Replace a failed helper with the fallback (for nuntio-wsl, the same
+    /// shell through ConPTY). Returns false if there is no fallback or it
+    /// didn't start either.
     fn fall_back(&mut self, poll: &Arc<Poller>, interest: polling::Event) -> bool {
         let _ = self.pty.deregister(poll);
-        let Some(options) = self.fallback.take() else {
+        let Some(fallback) = self.fallback.take() else {
             return false;
         };
-        let pty = match tty::new(&options, self.listener.window_size(), 0) {
+        self.pty = match fallback(self.listener.window_size()) {
             Ok(pty) => pty,
             Err(err) => {
-                tracing::error!(%err, "starting the ConPTY fallback failed");
+                tracing::error!(%err, "starting the fallback failed");
                 return false;
             }
         };
-        self.pty = Backend::Pty(pty);
         self.listener.set_paste_events(PasteEvents::Off);
         // SAFETY: as for the first registration in `run`.
         if let Err(err) = unsafe { self.pty.register(poll, interest, PollMode::Level) } {
-            tracing::error!(%err, "registering the ConPTY fallback failed");
+            tracing::error!(%err, "registering the fallback failed");
             return false;
         }
         self.child_pid
@@ -746,13 +741,6 @@ impl IoLoop {
         self.listener.helper_failed();
         true
     }
-}
-
-/// Paste events need the program's output and nuntio's input unchanged:
-/// a PTY, or nuntio-wsl's pipes. ConPTY (`Backend::Pty` on Windows) parses
-/// and rewrites both.
-fn paste_events_supported(pty: &Backend) -> bool {
-    cfg!(not(windows)) || !matches!(pty, Backend::Pty(_))
 }
 
 /// The parts of the loop that keep working while an image decodes.
@@ -914,5 +902,274 @@ mod tests {
         let budget = ReplyBudget::default();
         assert!(!budget.try_reserve(MAX_PENDING_REPLY_BYTES + 1));
         assert_eq!(budget.pending(), 0);
+    }
+}
+
+/// The loop over a scripted backend: no shell, no timing of its own.
+#[cfg(all(test, unix))]
+mod scripted_tests {
+    use alacritty_terminal::grid::Dimensions;
+    use alacritty_terminal::index::{Column, Line};
+    use alacritty_terminal::term;
+
+    use super::*;
+    use crate::backend::Capabilities;
+    use crate::palette::Palette;
+    use crate::pane::{TermEvent, TermSize};
+    use crate::test_backend::{Script, scripted};
+
+    const SIZE: TermSize = TermSize {
+        columns: 20,
+        lines: 3,
+        cell_width: 10,
+        cell_height: 20,
+    };
+    const WAIT: Duration = Duration::from_secs(5);
+
+    fn window_size(columns: u16) -> WindowSize {
+        WindowSize {
+            num_lines: SIZE.lines,
+            num_cols: columns,
+            cell_width: SIZE.cell_width,
+            cell_height: SIZE.cell_height,
+        }
+    }
+
+    /// A running loop and what it reports.
+    struct Harness {
+        term: Arc<FairMutex<Term<Listener>>>,
+        events: mpsc::Receiver<TermEvent>,
+        sender: LoopSender,
+        child_pid: Arc<AtomicU32>,
+    }
+
+    impl Harness {
+        /// Run the loop over `backend`; `before` gets its sender before it
+        /// starts.
+        fn start_with(
+            backend: Backend,
+            fallback: Option<Fallback>,
+            before: impl FnOnce(&LoopSender),
+        ) -> Self {
+            let (tx, events) = mpsc::channel();
+            let callback = move |event| {
+                let _ = tx.send(event);
+            };
+            let listener =
+                Listener::new(callback, Palette::default(), window_size(20), "sh".into());
+            let term = Arc::new(FairMutex::new(Term::new(
+                term::Config::default(),
+                &SIZE,
+                listener.clone(),
+            )));
+            let io_loop = IoLoop::new(
+                backend,
+                fallback,
+                term.clone(),
+                listener.clone(),
+                Arc::default(),
+                Arc::default(),
+                Arc::default(),
+            )
+            .expect("loop");
+            let sender = io_loop.sender();
+            listener.attach(sender.clone());
+            let child_pid = io_loop.child_pid();
+            before(&sender);
+            io_loop.spawn();
+            Self {
+                term,
+                events,
+                sender,
+                child_pid,
+            }
+        }
+
+        fn start(backend: Backend) -> Self {
+            Self::start_with(backend, None, |_| {})
+        }
+
+        /// The visible lines, trailing blanks trimmed.
+        fn screen(&self) -> String {
+            let term = self.term.lock();
+            let grid = term.grid();
+            (0..grid.screen_lines())
+                .map(|line| {
+                    let row = &grid[Line(line as i32)];
+                    let text: String = (0..grid.columns()).map(|c| row[Column(c)].c).collect();
+                    text.trim_end().to_owned()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+
+        fn shows(&self, text: &str) -> bool {
+            let deadline = Instant::now() + WAIT;
+            while !self.screen().contains(text) {
+                if Instant::now() >= deadline {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            true
+        }
+
+        /// Wait for `event`, skipping others.
+        fn expect(&self, event: TermEvent) {
+            let deadline = Instant::now() + WAIT;
+            loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                match self.events.recv_timeout(left) {
+                    Ok(got) if got == event => return,
+                    Ok(_) => {}
+                    Err(err) => panic!("no {event:?}: {err}; screen {:?}", self.screen()),
+                }
+            }
+        }
+    }
+
+    impl Drop for Harness {
+        fn drop(&mut self) {
+            self.sender.send(Msg::Shutdown);
+        }
+    }
+
+    fn written_text(script: &Script) -> String {
+        String::from_utf8_lossy(&script.written()).into_owned()
+    }
+
+    #[test]
+    fn output_in_chunks_reaches_the_grid() {
+        let (backend, script) = scripted(Capabilities::PTY, None);
+        let harness = Harness::start(backend);
+        script.output(b"hel");
+        script.output(b"lo");
+        assert!(harness.shows("hello"), "{:?}", harness.screen());
+        harness.expect(TermEvent::Wakeup);
+    }
+
+    #[test]
+    fn eof_parks_the_loop_when_eof_is_a_hangup() {
+        let caps = Capabilities {
+            rewrites_stream: false,
+            eof_is_hangup: true,
+        };
+        let (backend, script) = scripted(caps, None);
+        let harness = Harness::start(backend);
+        script.eof();
+        assert!(script.wait_until(Script::parked));
+        script.exit(None);
+        harness.expect(TermEvent::Exit);
+    }
+
+    #[test]
+    fn eof_is_not_a_hangup_for_a_stream_backend() {
+        let (backend, script) = scripted(Capabilities::WSL, None);
+        let harness = Harness::start(backend);
+        script.eof();
+        script.output(b"x");
+        assert!(harness.shows("x"));
+        assert!(!script.parked());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn eio_hangs_up() {
+        let (backend, script) = scripted(Capabilities::WSL, None);
+        let harness = Harness::start(backend);
+        script.output(b"last");
+        script.eio();
+        assert!(script.wait_until(Script::parked));
+        assert!(harness.shows("last"));
+    }
+
+    #[test]
+    fn output_before_the_exit_is_drained() {
+        let (backend, script) = scripted(Capabilities::PTY, None);
+        script.output(b"bye");
+        script.exit(None);
+        let harness = Harness::start(backend);
+        harness.expect(TermEvent::Exit);
+        assert!(harness.screen().contains("bye"), "{:?}", harness.screen());
+    }
+
+    #[test]
+    fn drain_after_exit_is_bounded() {
+        let (backend, script) = scripted(Capabilities::PTY, None);
+        script.endless(vec![b'a'; 16 * 1024]);
+        script.exit(None);
+        let harness = Harness::start(backend);
+        harness.expect(TermEvent::Exit);
+        assert!(script.reads() < 1000, "{} reads", script.reads());
+    }
+
+    #[test]
+    fn resize_is_applied_while_running() {
+        let (backend, script) = scripted(Capabilities::PTY, None);
+        let harness = Harness::start(backend);
+        harness.sender.send(Msg::Resize(window_size(30)));
+        assert!(script.wait_until(|s| s.resizes().iter().any(|r| r.num_cols == 30)));
+    }
+
+    #[test]
+    fn no_resize_reaches_an_exited_backend() {
+        let (backend, script) = scripted(Capabilities::PTY, None);
+        script.exit(None);
+        let harness = Harness::start_with(backend, None, |sender| {
+            sender.send(Msg::Resize(window_size(30)));
+        });
+        harness.expect(TermEvent::Exit);
+        assert!(script.resizes().is_empty());
+    }
+
+    #[test]
+    fn helper_failure_falls_back() {
+        let (backend, script) = scripted(Capabilities::WSL, Some(3));
+        let (second, second_script) = scripted(Capabilities::PTY, Some(7));
+        second_script.output(b" ok");
+        let fallback: Fallback = Box::new(move |_| Ok(second));
+        script.output(b"diag");
+        script.helper_failed();
+        let harness = Harness::start_with(backend, Some(fallback), |_| {});
+        harness.expect(TermEvent::HelperFailed);
+        assert!(harness.shows("diag ok"), "{:?}", harness.screen());
+        assert_eq!(harness.child_pid.load(Ordering::Relaxed), 7);
+    }
+
+    #[test]
+    fn helper_failure_without_fallback_closes() {
+        let (backend, script) = scripted(Capabilities::WSL, None);
+        script.helper_failed();
+        let harness = Harness::start(backend);
+        harness.expect(TermEvent::Exit);
+    }
+
+    #[test]
+    fn failed_fallback_closes() {
+        let (backend, script) = scripted(Capabilities::WSL, None);
+        script.helper_failed();
+        let fallback: Fallback = Box::new(|_| Err(io::Error::other("no ConPTY")));
+        let harness = Harness::start_with(backend, Some(fallback), |_| {});
+        harness.expect(TermEvent::Exit);
+    }
+
+    #[test]
+    fn stream_backends_support_paste_events() {
+        let query = b"\x1b[?5522$p";
+        let (backend, script) = scripted(Capabilities::WSL, None);
+        let _harness = Harness::start(backend);
+        script.output(query);
+        assert!(script.wait_until(|s| !s.written().is_empty()));
+        assert_eq!(written_text(&script), "\x1b[?5522;2$y", "supported, off");
+
+        let conpty = Capabilities {
+            rewrites_stream: true,
+            eof_is_hangup: false,
+        };
+        let (backend, script) = scripted(conpty, None);
+        let _harness = Harness::start(backend);
+        script.output(query);
+        assert!(script.wait_until(|s| !s.written().is_empty()));
+        assert_eq!(written_text(&script), "\x1b[?5522;0$y", "not supported");
     }
 }

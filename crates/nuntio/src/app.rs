@@ -1235,7 +1235,6 @@ impl Core {
                     p.term.answer_color_queries();
                 }
             }
-            #[cfg(windows)]
             TermEvent::HelperFailed => self.notify(Banner::new(
                 Severity::Warning,
                 Topic::Wsl,

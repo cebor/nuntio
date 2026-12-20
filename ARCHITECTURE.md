@@ -147,7 +147,7 @@ Only the main thread touches the window, the `Renderer` (which holds `Rc` and is
 - `Exit`: `close_pane`.
 - `ClipboardStore`: OSC 52 → clipboard.
 - `ColorQuery`: `answer_color_queries`.
-- `HelperFailed` (Windows): banner.
+- `HelperFailed` (only WSL panes on Windows send it): banner.
 
 ## Main-thread state
 
@@ -416,7 +416,7 @@ Relay ([`crates/nuntio-wsl/src/relay.rs`](crates/nuntio-wsl/src/relay.rs)):
 
 Windows pipes can't be polled, so `WslPipe` ([`wsl_pipe.rs`](crates/nuntio-term/src/wsl_pipe.rs)) posts IOCP completion packets to the `Poller`. Output is buffered with a cap (back-pressure).
 
-Fallback: if wsl.exe exits before READY, `BackendEvent::HelperFailed` → `IoLoop::fall_back` starts ConPTY with the same shell → `TermEvent::HelperFailed` shows a banner. Without a helper binary, WSL panes use plain ConPTY from the start.
+Fallback: if wsl.exe exits before READY, `BackendEvent::HelperFailed` → `IoLoop::fall_back` runs the `Fallback` that `launch.rs` prepared, ConPTY with the same shell, → `TermEvent::HelperFailed` shows a banner. Without a helper binary, WSL panes use plain ConPTY from the start.
 
 `nuntio-wsl socket <path>` is a second mode: it copies between its standard streams and a Unix socket inside the distribution, so that nuntio on Windows can talk to a herdr server in WSL (`mux/agents.rs`).
 

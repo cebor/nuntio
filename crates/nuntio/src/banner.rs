@@ -38,7 +38,6 @@ pub enum Topic {
     Gpu,
     /// A herdr agent needs input.
     Agents,
-    #[cfg(windows)]
     Wsl,
 }
 
@@ -63,7 +62,6 @@ impl Topic {
             Self::Close => "Close",
             Self::Gpu => "GPU error",
             Self::Agents => "herdr",
-            #[cfg(windows)]
             Self::Wsl => "WSL",
         }
     }

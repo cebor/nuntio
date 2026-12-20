@@ -6,6 +6,7 @@ mod image;
 mod image_scan;
 mod io_loop;
 mod kitty;
+mod launch;
 mod osc_cwd;
 mod palette;
 mod pane;
@@ -13,6 +14,8 @@ mod process;
 mod search;
 mod snapshot;
 mod sync;
+#[cfg(all(test, unix))]
+mod test_backend;
 #[cfg(test)]
 mod test_support;
 mod url;
