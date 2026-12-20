@@ -101,9 +101,25 @@ impl Config {
         self.updates.banner || self.updates.tab_bar || self.updates.status_bar
     }
 
+    /// Where the `update` status bar item stands.
+    pub fn update_item_state(&self) -> UpdateItemState {
+        if !self.updates.status_bar {
+            UpdateItemState::Off
+        } else if !self.status_bar.items.contains(&StatusItem::Update) {
+            UpdateItemState::Unplaced
+        } else if !self.status_bar.enabled {
+            UpdateItemState::Hidden
+        } else {
+            UpdateItemState::Shown
+        }
+    }
+
     /// The `update` status bar item is switched on and placed in the items.
     pub fn update_in_status_bar(&self) -> bool {
-        self.updates.status_bar && self.status_bar.items.contains(&StatusItem::Update)
+        matches!(
+            self.update_item_state(),
+            UpdateItemState::Hidden | UpdateItemState::Shown
+        )
     }
 
     /// Look for a newer release on GitHub once a day: while the check is
@@ -112,8 +128,21 @@ impl Config {
         self.updates.check
             && (self.updates.banner
                 || self.updates.tab_bar
-                || (self.status_bar.enabled && self.update_in_status_bar()))
+                || self.update_item_state() == UpdateItemState::Shown)
     }
+}
+
+/// The `update` status bar item, from switching it on to drawing it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateItemState {
+    /// `updates.status_bar` is off.
+    Off,
+    /// On, but `update` is not in `status_bar.items`.
+    Unplaced,
+    /// Placed, but `status_bar.enabled` is off.
+    Hidden,
+    /// Drawn.
+    Shown,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
@@ -843,6 +872,22 @@ action = "split_horizontal"
             .unwrap()
             .status_bar;
         assert!(!bar.visible(), "nothing to show");
+    }
+
+    #[test]
+    fn update_item_state_classifies_settings() {
+        let state = |toml: &str| Config::from_toml(toml).unwrap().update_item_state();
+        assert_eq!(state(""), UpdateItemState::Off);
+        assert_eq!(
+            state("[updates]\nstatus_bar = true"),
+            UpdateItemState::Unplaced
+        );
+        let placed = "[updates]\nstatus_bar = true\n[status_bar]\nitems = [\"update\"]\n";
+        assert_eq!(state(placed), UpdateItemState::Hidden);
+        assert_eq!(
+            state(&format!("{placed}enabled = true\n")),
+            UpdateItemState::Shown
+        );
     }
 
     #[test]

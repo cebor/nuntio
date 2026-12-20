@@ -4,10 +4,6 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use crate::paths::is_home_relative;
-use crate::schema::{
-    DIM_INACTIVE, FONT_SIZE, MAX_PADDING, MAX_SCROLLBACK, NOTES_SIDEBAR_WIDTH, OPACITY,
-    WINDOW_COLUMNS, WINDOW_LINES,
-};
 use crate::{Config, Shell, StatusBar, StatusItem};
 
 /// `$XDG_CONFIG_HOME/nuntio`, else `~/.config/nuntio` — on every platform,
@@ -173,57 +169,7 @@ pub(crate) fn describe(message: &str, span: Option<Range<usize>>, source: &str) 
 
 impl Config {
     fn validate(&self) -> Result<(), String> {
-        let in_range = |name: &str, value: f32, (min, max): (f64, f64)| {
-            if (min..=max).contains(&f64::from(value)) {
-                Ok(())
-            } else {
-                Err(format!(
-                    "`{name}` must be between {min} and {max}, got {value}"
-                ))
-            }
-        };
-        in_range("font.size", self.font.size, FONT_SIZE)?;
-        in_range("window.opacity", self.window.opacity, OPACITY)?;
-        in_range("panes.dim_inactive", self.panes.dim_inactive, DIM_INACTIVE)?;
-        if self.scrollback as u64 > MAX_SCROLLBACK as u64 {
-            return Err(format!(
-                "`scrollback` must be at most {MAX_SCROLLBACK}, got {}",
-                self.scrollback
-            ));
-        }
-        for (name, value, (min, max)) in [
-            ("columns", self.window.columns, WINDOW_COLUMNS),
-            ("lines", self.window.lines, WINDOW_LINES),
-        ] {
-            if !(min..=max).contains(&value) {
-                return Err(format!(
-                    "`window.{name}` must be between {min} and {max}, got {value}"
-                ));
-            }
-        }
-        let (min, max) = NOTES_SIDEBAR_WIDTH;
-        if !(min..=max).contains(&self.notes.sidebar_width) {
-            return Err(format!(
-                "`notes.sidebar_width` must be between {min} and {max}, got {}",
-                self.notes.sidebar_width
-            ));
-        }
-        let padding = self.window.padding;
-        for (name, value) in [("x", padding.x), ("y", padding.y)] {
-            if value > MAX_PADDING {
-                return Err(format!(
-                    "`window.padding.{name}` must be at most {MAX_PADDING}, got {value}"
-                ));
-            }
-        }
-        if self
-            .font
-            .family
-            .as_ref()
-            .is_some_and(|f| f.trim().is_empty())
-        {
-            return Err("`font.family` must not be empty; remove it to use the default".into());
-        }
+        crate::schema::validate_values(self)?;
         if let Some(shell) = &self.shell {
             shell.validate("shell")?;
         }
@@ -246,14 +192,6 @@ impl Config {
         }
         if let Some(dir) = &self.notes.directory {
             validate_dir("notes.directory", dir)?;
-        }
-        for (key, program) in [
-            ("herdr.program", &self.herdr.program),
-            ("tmux.program", &self.tmux.program),
-        ] {
-            if program.trim().is_empty() {
-                return Err(format!("`{key}` must not be empty"));
-            }
         }
         self.status_bar.validate()?;
         Ok(())
@@ -385,6 +323,19 @@ mod tests {
         let err = parse("[notes]\nsidebar_width = 5").unwrap_err();
         assert!(err.contains("notes.sidebar_width"), "{err}");
         assert!(parse("[notes]\nsidebar_width = 80").is_ok());
+        let err = parse("[herdr]\nprogram = \"\"").unwrap_err();
+        assert_eq!(err, "`herdr.program` must not be empty");
+        let err = parse("[tmux]\nprogram = \" \"").unwrap_err();
+        assert_eq!(err, "`tmux.program` must not be empty");
+        let err = parse("[font]\nfamily = \" \"").unwrap_err();
+        assert_eq!(
+            err,
+            "`font.family` must not be empty; remove it to use the default"
+        );
+        let err = parse("scrollback = 2000000").unwrap_err();
+        assert_eq!(err, "`scrollback` must be at most 1000000, got 2000000");
+        let err = parse("[window]\nopacity = 1.5").unwrap_err();
+        assert_eq!(err, "`window.opacity` must be between 0 and 1, got 1.5");
     }
 
     #[test]

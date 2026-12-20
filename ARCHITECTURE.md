@@ -328,7 +328,7 @@ Loading ([`crates/nuntio-config/src/load.rs`](crates/nuntio-config/src/load.rs))
 
 - `--config`, else `locate_config`: `$XDG_CONFIG_HOME/nuntio/config.toml` or `~/.config/nuntio/config.toml`, else `~/.nuntio.toml`. Same paths on every OS.
 - Unknown keys are warnings (`serde_ignored`).
-- `Config::validate` uses the range constants from `schema.rs`.
+- `Config::validate` starts with `schema::validate_values`, which checks every `SETTINGS` entry against the config: `Int`/`Float` ranges and the texts marked `non_empty`; the hand-written checks cover only what the schema can't say (shells, profiles, directories, status bar items). `Config::update_item_state` (`Off`, `Unplaced`, `Hidden`, `Shown`) is the one rule for the `update` status item that `update_check`, `ConfigDoc::settle_update_settings` and nuntio-config use.
 - Errors keep the previous config and show a banner.
 
 `SETTINGS` in [`schema.rs`](crates/nuntio-config/src/schema.rs) is the single source for every setting (kind, allowed values, help, platform). It drives the TUI, and tests keep it in sync with `Config::default()` and [docs/config.md](docs/config.md).
@@ -491,7 +491,7 @@ Details in [CONTRIBUTING.md](CONTRIBUTING.md).
 |Task|Touch|
 |---|---|
 |New action|`Action`, `NAMES` and `Action::label` (`actions.rs`; the menus take their titles from it), `Bindings::platform_defaults`, `Core::run_action`, `menu::MENU`, `nuntio_config::ACTIONS`, the actions table in the docs|
-|New setting|the `Config` type, `SETTINGS` in `schema.rs`, `docs/config.md`; apply it in `reload_config` / `apply_config_to_window` or read it per frame|
+|New setting|the `Config` type, `SETTINGS` in `schema.rs` (its range or `non_empty` is validated from there), `docs/config.md`; apply it in `reload_config` / `apply_config_to_window` or read it per frame|
 |New status item|`nuntio_config::StatusItem`, `status_bar.rs`, `sysmon::is_sampled` / `Sample` if it samples, the click in `mouse_press`|
 |New background source|a `UserEvent` variant in `event.rs`, an arm in `App::user_event`, send through a cloned proxy|
 |New quad kind|a `KIND_*` constant in both `renderer.rs` and `quad.wgsl` (duplicated on purpose; keep them equal)|

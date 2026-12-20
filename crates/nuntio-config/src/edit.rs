@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use toml_edit::{ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
-use crate::{Config, Keybinding, StatusItem};
+use crate::{Config, Keybinding, StatusItem, UpdateItemState};
 
 /// A config file as a document that can be edited in place.
 #[derive(Debug, Clone, Default)]
@@ -68,9 +68,8 @@ impl ConfigDoc {
         before: &Config,
         after: &Config,
     ) -> Result<Option<&'static str>, &'static str> {
-        if after.updates.status_bar
-            && !before.updates.status_bar
-            && !after.status_bar.items.contains(&StatusItem::Update)
+        if before.update_item_state() == UpdateItemState::Off
+            && after.update_item_state() == UpdateItemState::Unplaced
         {
             let mut items: Vec<&str> = before.status_bar.items.iter().map(|i| i.name()).collect();
             items.insert(items.len().saturating_sub(1), StatusItem::Update.name());

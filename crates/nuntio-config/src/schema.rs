@@ -151,6 +151,8 @@ pub struct Setting {
     /// For settings that may be left out: what nuntio does then.
     pub unset: Option<&'static str>,
     pub platform: Option<Platform>,
+    /// A text that must not be empty or only whitespace.
+    pub non_empty: bool,
 }
 
 pub static DECORATIONS: &[Variant] = &[
@@ -249,7 +251,13 @@ const fn setting(
         kind,
         unset: None,
         platform: None,
+        non_empty: false,
     }
+}
+
+const fn non_empty(mut setting: Setting) -> Setting {
+    setting.non_empty = true;
+    setting
 }
 
 const fn optional(mut setting: Setting, unset: &'static str) -> Setting {
@@ -364,13 +372,13 @@ pub static SETTINGS: &[Setting] = &[
          Custom themes go in the themes/ directory next to the config file.",
     ),
     optional(
-        setting(
+        non_empty(setting(
             "font.family",
             Section::Font,
             "Family",
             Kind::Font,
             "Any installed font. Missing glyphs fall back to other installed fonts.",
-        ),
+        )),
         "the system's monospace font",
     ),
     setting(
@@ -584,14 +592,14 @@ pub static SETTINGS: &[Setting] = &[
         "Start nuntio in herdr's default session instead of the shell. \
          Needs `enabled`; wins over `tmux.on_startup`. Applies at the next start.",
     ),
-    setting(
+    non_empty(setting(
         "herdr.program",
         Section::Herdr,
         "Program",
         Kind::Text,
         "The herdr program: a name searched like a shell would, or an absolute path. \
          WSL distributions always use `herdr` found inside them.",
-    ),
+    )),
     setting(
         "herdr.forward_actions",
         Section::Herdr,
@@ -621,14 +629,14 @@ pub static SETTINGS: &[Setting] = &[
         "Start nuntio in the tmux session `main`, created if needed, instead of the shell. \
          Needs `enabled`; `herdr.on_startup` wins. Applies at the next start.",
     ),
-    setting(
+    non_empty(setting(
         "tmux.program",
         Section::Tmux,
         "Program",
         Kind::Text,
         "The tmux program: a name searched like a shell would, or an absolute path. \
          WSL distributions always use `tmux` found inside them.",
-    ),
+    )),
     setting(
         "tmux.forward_actions",
         Section::Tmux,
@@ -711,6 +719,46 @@ pub fn setting_at(path: &str) -> Option<&'static Setting> {
     SETTINGS.iter().find(|s| s.path == path)
 }
 
+/// Check the ranges and non-empty texts of every setting in `SETTINGS`
+/// against `config`.
+pub(crate) fn validate_values(config: &crate::Config) -> Result<(), String> {
+    let tree = toml::Value::try_from(config).map_err(|err| err.to_string())?;
+    for s in SETTINGS {
+        // Left out (an optional setting that is unset).
+        let Some(value) = s.path.split('.').try_fold(&tree, |v, key| v.get(key)) else {
+            continue;
+        };
+        match (s.kind, value) {
+            (Kind::Int { min, max, .. }, toml::Value::Integer(n)) if !(min..=max).contains(n) => {
+                return Err(if min == 0 {
+                    format!("`{}` must be at most {max}, got {n}", s.path)
+                } else {
+                    format!("`{}` must be between {min} and {max}, got {n}", s.path)
+                });
+            }
+            (Kind::Float { min, max, .. }, toml::Value::Float(f)) if !(min..=max).contains(f) => {
+                // The settings are `f32`: show the value as it was written.
+                return Err(format!(
+                    "`{}` must be between {min} and {max}, got {}",
+                    s.path, *f as f32
+                ));
+            }
+            (_, toml::Value::String(text)) if s.non_empty && text.trim().is_empty() => {
+                return Err(if s.unset.is_some() {
+                    format!(
+                        "`{}` must not be empty; remove it to use the default",
+                        s.path
+                    )
+                } else {
+                    format!("`{}` must not be empty", s.path)
+                });
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -739,6 +787,41 @@ mod tests {
             }
             _ => {
                 out.insert(prefix.to_owned());
+            }
+        }
+    }
+
+    /// `path = value` as a config file.
+    fn toml_at(path: &str, value: &str) -> String {
+        match path.rsplit_once('.') {
+            Some((table, key)) => format!("[{table}]\n{key} = {value}\n"),
+            None => format!("{path} = {value}\n"),
+        }
+    }
+
+    #[test]
+    fn numeric_settings_reject_values_outside_their_range() {
+        let parse = |path: &str, value: String| crate::load::parse(&toml_at(path, &value));
+        for s in SETTINGS {
+            let quoted = format!("`{}`", s.path);
+            match s.kind {
+                Kind::Int { min, max, .. } => {
+                    assert!(parse(s.path, min.to_string()).is_ok(), "{} = {min}", s.path);
+                    assert!(parse(s.path, max.to_string()).is_ok(), "{} = {max}", s.path);
+                    let err = parse(s.path, (max + 1).to_string()).unwrap_err();
+                    assert!(err.contains(&quoted), "{err}");
+                    if min > 0 {
+                        let err = parse(s.path, (min - 1).to_string()).unwrap_err();
+                        assert!(err.contains(&quoted), "{err}");
+                    }
+                }
+                Kind::Float { min, max, .. } => {
+                    for value in [min - 0.1, max + 0.1] {
+                        let err = parse(s.path, format!("{value:?}")).unwrap_err();
+                        assert!(err.contains(&quoted), "{err}");
+                    }
+                }
+                _ => {}
             }
         }
     }

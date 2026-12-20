@@ -3,7 +3,9 @@
 
 use nuntio_config::schema::{Kind, SPRING, Section, Setting};
 use nuntio_config::toml_edit;
-use nuntio_config::{ACTIONS, ConfigDoc, KeyCombo, Keybinding, StatusItem, ThemeSelection};
+use nuntio_config::{
+    ACTIONS, ConfigDoc, KeyCombo, Keybinding, StatusItem, ThemeSelection, UpdateItemState,
+};
 
 use super::{
     App, Entry, Focus, InputMode, InputTarget, ItemsMode, Key, Mode, PickTarget, PickerMode, Row,
@@ -799,7 +801,8 @@ impl App {
     /// An item of an ordered set that is switched off elsewhere: the
     /// `update` status bar item while its switch under Updates is off.
     pub fn item_disabled(&self, value: &str) -> bool {
-        value == StatusItem::Update.name() && !self.config.updates.status_bar
+        value == StatusItem::Update.name()
+            && self.config.update_item_state() == UpdateItemState::Off
     }
 
     fn items_key(&mut self, key: Key, mode: ItemsMode) {

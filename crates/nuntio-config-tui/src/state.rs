@@ -11,8 +11,8 @@ use unicode_width::UnicodeWidthStr;
 use nuntio_config::schema::{Kind, SETTINGS, SPRING, Section, Setting};
 use nuntio_config::toml_edit::{self, InlineTable};
 use nuntio_config::{
-    Config, ConfigDoc, KeyCombo, Keybinding, KeybindingProblem, Loaded, StatusItem, ThemeSelection,
-    ThemeSet, action,
+    Config, ConfigDoc, KeyCombo, Keybinding, KeybindingProblem, Loaded, ThemeSelection, ThemeSet,
+    UpdateItemState, action,
 };
 
 use crate::args;
@@ -862,15 +862,16 @@ impl App {
                 format!("Only has an effect on {}.", platform.label()),
             ));
         }
-        if s.path == UPDATES_STATUS_BAR && self.config.updates.status_bar {
-            let bar = &self.config.status_bar;
-            if !bar.items.contains(&StatusItem::Update) {
-                lines.push((
+        if s.path == UPDATES_STATUS_BAR {
+            match self.config.update_item_state() {
+                UpdateItemState::Unplaced => lines.push((
                     Tone::Warn,
                     "Not placed yet: turn on `update` under Status bar → Items.".into(),
-                ));
-            } else if !bar.enabled {
-                lines.push((Tone::Warn, "The status bar is off.".into()));
+                )),
+                UpdateItemState::Hidden => {
+                    lines.push((Tone::Warn, "The status bar is off.".into()));
+                }
+                UpdateItemState::Off | UpdateItemState::Shown => {}
             }
         }
         lines
