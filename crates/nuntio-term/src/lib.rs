@@ -13,6 +13,7 @@ mod pane;
 mod process;
 mod search;
 mod snapshot;
+mod stream;
 mod sync;
 #[cfg(all(test, unix))]
 mod test_backend;

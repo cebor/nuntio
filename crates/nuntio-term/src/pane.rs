@@ -208,6 +208,11 @@ impl Listener {
         }
     }
 
+    /// Let the next output send a wakeup.
+    pub(crate) fn ack_wakeup(&self) {
+        self.inner.wakeup_pending.store(false, Ordering::Release);
+    }
+
     /// Write replies and input through `sender` from now on.
     pub(crate) fn attach(&self, sender: LoopSender) {
         let _ = self.inner.sender.set(sender);
@@ -827,10 +832,7 @@ impl TermHandle {
     /// Let the next output send a wakeup without taking a snapshot, for a
     /// pane whose output is awaited rather than drawn.
     pub fn ack_wakeup(&self) {
-        self.listener
-            .inner
-            .wakeup_pending
-            .store(false, Ordering::Release);
+        self.listener.ack_wakeup();
     }
 
     /// Let the next bell be reported again. A burst of bells is one

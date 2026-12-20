@@ -53,6 +53,8 @@ percent-encoding = "2"
 alacritty_terminal = "0.26"
 # Wrapping alacritty_terminal's PTY; the version it uses.
 polling = "3"
+# The guards of alacritty_terminal's FairMutex; the version it uses.
+parking_lot = "0.12"
 # Inline images (iTerm2 OSC 1337).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 # The version alacritty_terminal already uses.

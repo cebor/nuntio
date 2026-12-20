@@ -2178,6 +2178,7 @@ dependencies = [
  "libc",
  "miniz_oxide 0.9.1",
  "nuntio-wsl",
+ "parking_lot",
  "percent-encoding",
  "polling",
  "thiserror 2.0.21",

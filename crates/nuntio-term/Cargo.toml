@@ -13,6 +13,7 @@ base64.workspace = true
 getrandom.workspace = true
 image.workspace = true
 miniz_oxide.workspace = true
+parking_lot.workspace = true
 percent-encoding.workspace = true
 polling.workspace = true
 thiserror.workspace = true

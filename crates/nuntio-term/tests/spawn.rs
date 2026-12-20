@@ -120,17 +120,6 @@ fn kitty_image_is_deleted() {
 }
 
 #[test]
-fn kitty_replies_come_back_in_order() {
-    let (handle, rx) = spawn(
-        "stty raw -echo; printf '\\033_Ga=q,i=31,f=32,s=1,v=1;AAAAAA==\\033\\\\\\033[c'; \
-         r=$(dd bs=1 count=17 2>/dev/null); stty sane; \
-         case \"$r\" in *'i=31;OK'*'[?6c'*) printf OK;; *) printf NO;; esac",
-    );
-    answer_queries_until_exit(&handle, &rx);
-    assert!(screen_contains(&handle, "OK"));
-}
-
-#[test]
 fn image_drawn_up_past_the_top_is_cropped() {
     let data = blue_pixel_png();
     // As omp draws images: save the cursor on the last row, move up to the
@@ -147,66 +136,6 @@ fn image_drawn_up_past_the_top_is_cropped() {
         .map(|p| (p.line, p.column, p.columns, p.image_line))
         .collect();
     assert_eq!(pieces, [(0, 0, 2, 2), (1, 0, 2, 3)]);
-}
-
-/// An image inside a synchronized update (DEC 2026) is placed in stream
-/// order, but doesn't wake the main thread: nothing may be drawn before the
-/// update ends or times out. The text after the image stays buffered in the
-/// update until then, so the first wakeup must already see it. A slow runner
-/// can only hide a wrong wakeup, never fail this without one.
-#[test]
-fn image_in_a_synchronized_update_does_not_wake_the_main_thread() {
-    let data = blue_pixel_png();
-    let (handle, rx) = spawn(&format!(
-        "printf '\\033[?2026h\\033]1337;File=inline=1;width=2;height=1:%s\\007after' '{data}'; \
-         sleep 1; printf '\\033[?2026l'"
-    ));
-    loop {
-        let event = rx.recv_timeout(Duration::from_secs(5)).expect("no wakeup");
-        assert_ne!(event, TermEvent::Exit, "no wakeup before the exit");
-        if event == TermEvent::Wakeup {
-            break;
-        }
-    }
-    assert!(
-        screen_contains(&handle, "after"),
-        "woken inside the update: {:?}",
-        line_text(&handle, 0)
-    );
-    assert!(
-        !handle.snapshot().images.is_empty(),
-        "the image was not placed"
-    );
-}
-
-#[test]
-fn a_finished_synchronized_frame_wakes_although_the_next_one_began() {
-    let (handle, rx) = spawn(
-        "printf '\\033[?2026hone\\033[?2026l\\033[?2026htwo'; sleep 1; printf '\\033[?2026l'",
-    );
-    loop {
-        let event = rx.recv_timeout(Duration::from_secs(5)).expect("no wakeup");
-        if event == TermEvent::Wakeup {
-            break;
-        }
-    }
-    // The first frame, not the second flushed by the update's timeout.
-    let line = line_text(&handle, 0);
-    assert!(line.contains("one") && !line.contains("two"), "{line:?}");
-}
-
-#[test]
-fn text_before_a_synchronized_update_wakes_at_once() {
-    let (handle, rx) = spawn("printf 'one\\033[?2026htwo'; sleep 1; printf '\\033[?2026l'");
-    loop {
-        let event = rx.recv_timeout(Duration::from_secs(5)).expect("no wakeup");
-        if event == TermEvent::Wakeup {
-            break;
-        }
-    }
-    // The text before the update, not the update flushed by its timeout.
-    let line = line_text(&handle, 0);
-    assert!(line.contains("one") && !line.contains("two"), "{line:?}");
 }
 
 #[test]

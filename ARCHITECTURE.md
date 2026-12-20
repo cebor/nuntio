@@ -184,7 +184,7 @@ sequenceDiagram
     R-->>M: FrameStatus
 ```
 
-- Read pipeline ([`crates/nuntio-term/src/io_loop.rs`](crates/nuntio-term/src/io_loop.rs)): `CwdScanner` (OSC 7 / OSC 9;9 → `ReportedDir`) → `ImageScanner` (takes out OSC 1337 `File=`, Kitty APC graphics and `CSI 16 t`) → the `alacritty_terminal` vte parser.
+- Read pipeline ([`crates/nuntio-term/src/stream.rs`](crates/nuntio-term/src/stream.rs), `OutputStream`; `IoLoop` in `io_loop.rs` reads the backend and feeds each piece to a read `Pass`, and serves messages through `Serve` while an image decodes): `CwdScanner` (OSC 7 / OSC 9;9 → `ReportedDir`) → `ImageScanner` (takes out OSC 1337 `File=`, Kitty APC graphics and `CSI 16 t`) → the `alacritty_terminal` vte parser.
 - Term lock: `term.lease()` reserves the next turn of the `FairMutex`. The lock is released after `MAX_LOCKED_READ` bytes, so the main thread can draw during floods.
 - Wakeups are coalesced: `wakeup_pending` is cleared by the next snapshot. DEC 2026 synchronized updates hold the wakeup until the update ends or `sync_timeout` fires.
 - No damage tracking: each frame copies the whole visible grid into a pooled `Snapshot` (`WindowState::shot_pool`); `Snapshot::refresh` resolves colors, selection and search highlights.

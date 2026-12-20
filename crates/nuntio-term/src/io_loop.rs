@@ -13,29 +13,21 @@ use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::sync::FairMutex;
-use alacritty_terminal::term::{Term, TermMode};
-use alacritty_terminal::vte::ansi::Processor;
+use alacritty_terminal::term::Term;
 use polling::{Events, PollMode, Poller};
 
 use crate::backend::{Backend, BackendEvent, Fallback};
-use crate::clipboard::{self, PasteEvents};
-use crate::image::{self, CellGeometry, ImageKey, ImageStore, TermImage};
-use crate::image_scan::{ImageRequest, ImageScanner, ScanEvent};
-use crate::kitty::{self, Accepted, Transfers};
-use crate::osc_cwd::{CwdScanner, ReportedDir};
-use crate::pane::{Listener, Remote, foreground_group};
-use crate::sync::lock;
+use crate::clipboard::PasteEvents;
+use crate::image::ImageStore;
+use crate::osc_cwd::ReportedDir;
+use crate::pane::{Listener, Remote};
+use crate::stream::{Flow, MAX_LOCKED_READ, OutputStream, Serve, StreamParts};
 
 /// Size of the read buffer.
 const READ_BUFFER_SIZE: usize = 0x10_0000;
-/// Bytes parsed per read pass before the term lock is given up again, so
-/// the main thread can draw during floods of output.
-const MAX_LOCKED_READ: usize = u16::MAX as usize;
 /// How long the PTY thread waits for messages between checks whether an
 /// image is decoded.
 const DECODE_POLL: Duration = Duration::from_millis(5);
-/// The escape that begins a synchronized update (DEC 2026).
-const BSU: &[u8] = b"\x1b[?2026h";
 /// Read passes after the program exited: 2 MiB, more than WslPipe buffers
 /// (`MAX_BUFFERED` + one read), but bounded for processes that outlive it
 /// and keep writing.
@@ -182,6 +174,14 @@ pub(crate) struct LoopSender {
 }
 
 impl LoopSender {
+    /// A sender without a loop: the test reads what is sent.
+    #[cfg(test)]
+    pub(crate) fn detached() -> (Self, mpsc::Receiver<Msg>) {
+        let (tx, rx) = mpsc::channel();
+        let poller = Arc::new(Poller::new().expect("poller"));
+        (Self { tx, poller }, rx)
+    }
+
     /// Send `msg`; does nothing once the thread is gone.
     pub(crate) fn send(&self, msg: Msg) {
         if self.tx.send(msg).is_ok() {
@@ -201,15 +201,8 @@ pub(crate) struct IoLoop {
     tx: mpsc::Sender<Msg>,
     term: Arc<FairMutex<Term<Listener>>>,
     listener: Listener,
-    parser: Processor,
-    cwd: CwdScanner,
-    reported_dir: Arc<Mutex<Option<ReportedDir>>>,
-    scanner: ImageScanner,
-    /// Chunks of a Kitty graphics transfer received so far.
-    kitty: Transfers,
-    images: Arc<Mutex<ImageStore>>,
-    /// What nuntio-wsl reports about a WSL pane, shared with the pane.
-    remote: Arc<Mutex<Remote>>,
+    /// The output's way into the grid.
+    stream: OutputStream,
     /// Input waiting for the PTY to become writable.
     write_list: VecDeque<Queued>,
     /// Bytes of the front of `write_list` already written.
@@ -237,6 +230,13 @@ impl IoLoop {
     ) -> io::Result<Self> {
         let (tx, rx) = mpsc::channel();
         let child_pid = Arc::new(AtomicU32::new(pty.pid().unwrap_or(0)));
+        let stream = OutputStream::new(StreamParts {
+            listener: listener.clone(),
+            images,
+            reported_dir,
+            child_pid: child_pid.clone(),
+            remote,
+        });
         Ok(Self {
             poll: Arc::new(Poller::new()?),
             child_pid,
@@ -245,13 +245,7 @@ impl IoLoop {
             tx,
             term,
             listener,
-            parser: Processor::new(),
-            cwd: CwdScanner::default(),
-            reported_dir,
-            scanner: ImageScanner::default(),
-            kitty: Transfers::default(),
-            images,
-            remote,
+            stream,
             write_list: VecDeque::new(),
             written: 0,
             shutdown_requested: false,
@@ -303,9 +297,8 @@ impl IoLoop {
             let timeout = if more_output || self.resize.is_some() {
                 Some(Duration::ZERO)
             } else {
-                self.parser
-                    .sync_timeout()
-                    .sync_timeout()
+                self.stream
+                    .sync_deadline()
                     .map(|t| t.saturating_duration_since(Instant::now()))
             };
             events.clear();
@@ -337,15 +330,7 @@ impl IoLoop {
             if events.is_empty() && !received && !more_output && self.resize.is_none() {
                 // Flush a synchronized update only at its deadline: messages
                 // taken while an image decoded can end the wait early.
-                if self
-                    .parser
-                    .sync_timeout()
-                    .sync_timeout()
-                    .is_some_and(|t| t <= Instant::now())
-                {
-                    self.parser.stop_sync(&mut *self.term.lock());
-                    self.listener.send_event(Event::Wakeup);
-                }
+                self.stream.flush_expired_sync(&self.term);
                 continue;
             }
 
@@ -449,21 +434,13 @@ impl IoLoop {
         }
     }
 
-    /// Read and parse the available output, holding the term lock for at
-    /// most [`MAX_LOCKED_READ`] bytes. Inline images and cell size queries
-    /// are taken out of the stream and handled here, in stream order.
-    /// Returns whether the pass stopped at the limit with output possibly left.
+    /// Read the available output into the stream, which holds the term lock
+    /// for at most [`MAX_LOCKED_READ`] bytes. Returns whether the pass
+    /// stopped at the limit with output possibly left.
     fn pty_read(&mut self, buf: &mut [u8]) -> io::Result<bool> {
-        let term = self.term.clone();
-        // Reserve the next term lock for the PTY thread.
-        let mut lease = Some(term.lease());
-        let mut guard = None;
-        let mut processed = 0;
+        let paste_events = !self.pty.capabilities().rewrites_stream;
+        let mut pass = self.stream.begin(&self.term, paste_events);
         let mut capped = false;
-        // Output reached the grid, even if a synchronized update is open now.
-        let mut applied = false;
-        // Text was parsed outside a synchronized update.
-        let mut outside_text = false;
         loop {
             let limit = MAX_LOCKED_READ.min(buf.len());
             let n = match self.pty.read(&mut buf[..limit]) {
@@ -488,18 +465,6 @@ impl IoLoop {
                 }
                 Err(err) => return Err(err),
             };
-            if let Some(dir) = self.cwd.feed(&buf[..n]) {
-                *lock(&self.reported_dir) = Some(dir);
-            }
-            let parser = &mut self.parser;
-            let kitty = &mut self.kitty;
-            let listener = &self.listener;
-            let images = &self.images;
-            let child_pid = &self.child_pid;
-            let remote = &self.remote;
-            // Paste events need the program's output and nuntio's input
-            // unchanged.
-            let paste_events = !self.pty.capabilities().rewrites_stream;
             let mut input = PtyInput {
                 pty: &mut self.pty,
                 rx: &self.rx,
@@ -507,200 +472,19 @@ impl IoLoop {
                 write_list: &mut self.write_list,
                 written: &mut self.written,
                 resize: &mut self.resize,
-                budget: listener.reply_budget(),
+                budget: self.listener.reply_budget(),
                 shutdown_requested: &mut self.shutdown_requested,
             };
-            self.scanner.feed(&buf[..n], &mut |event| match event {
-                ScanEvent::Text(bytes) => {
-                    let term = &mut **guard.get_or_insert_with(|| term.lock_unfair());
-                    let was_sync = parser.sync_timeout().sync_timeout().is_some();
-                    let before = parser.sync_bytes_count();
-                    parser.advance(term, bytes);
-                    let syncing = parser.sync_timeout().sync_timeout().is_some();
-                    // Output reached the grid although an update is open now:
-                    // a frame ended (even if the next one began), or text came
-                    // before a BSU. The scanner splits escapes, so a lone ESC
-                    // or the first part of a BSU isn't text.
-                    if was_sync {
-                        applied |= parser.sync_bytes_count() < before + bytes.len();
-                    } else if !syncing && !BSU.starts_with(bytes) {
-                        outside_text = true;
-                    }
+            match pass.feed(&buf[..n], &mut input) {
+                Flow::More => {}
+                Flow::Capped => {
+                    capped = true;
+                    break;
                 }
-                ScanEvent::CellSizeQuery => {
-                    let term = &mut **guard.get_or_insert_with(|| term.lock_unfair());
-                    with_flushed_sync(parser, term, |_| {
-                        let size = listener.window_size();
-                        listener.reply(format!("\x1b[6;{};{}t", size.cell_height, size.cell_width));
-                    });
-                }
-                ScanEvent::PasteEvents(on) => listener.set_paste_events(if on && paste_events {
-                    PasteEvents::On {
-                        group: foreground_group(child_pid, remote),
-                    }
-                } else {
-                    PasteEvents::Off
-                }),
-                ScanEvent::PasteEventsQuery => {
-                    let term = &mut **guard.get_or_insert_with(|| term.lock_unfair());
-                    with_flushed_sync(parser, term, |_| {
-                        listener.reply(clipboard::mode_report(
-                            paste_events,
-                            listener.paste_events(foreground_group(child_pid, remote)),
-                        ));
-                    });
-                }
-                ScanEvent::Clipboard(body) => {
-                    if *input.shutdown_requested {
-                        return;
-                    }
-                    // Encoding a large image takes a while: let the main
-                    // thread draw meanwhile.
-                    drop(guard.take());
-                    drop(lease.take());
-                    if let Some(answer) = listener.answer_clipboard(&body) {
-                        listener.send_input(answer);
-                    }
-                    lease = Some(term.lease());
-                }
-                ScanEvent::Image(request) => {
-                    if *input.shutdown_requested {
-                        return;
-                    }
-                    let args = image::parse_args(&request.args);
-                    if !args.inline {
-                        tracing::debug!("inline image without inline=1 ignored");
-                        return;
-                    }
-                    let geometry = CellGeometry::from(listener.window_size());
-                    // Hashing the payload and decoding take a while: let the
-                    // main thread draw meanwhile.
-                    drop(guard.take());
-                    drop(lease.take());
-                    // Keystrokes and replies must not wait for a stream of
-                    // images, not even cached ones.
-                    service(&mut input);
-                    if *input.shutdown_requested {
-                        return;
-                    }
-                    let key = ImageKey::new(&request, geometry);
-                    let cached = {
-                        let store = lock(images);
-                        store
-                            .cached(key)
-                            .and_then(|id| Some((id, store.get(id)?.clone())))
-                    };
-                    let (id, image, inserted) = match cached {
-                        Some((id, image)) => {
-                            lease = Some(term.lease());
-                            (id, image, false)
-                        }
-                        None => {
-                            let decoded =
-                                work_serving(&mut input, || decode(&request, &args, geometry))
-                                    .flatten();
-                            if *input.shutdown_requested {
-                                return;
-                            }
-                            lease = Some(term.lease());
-                            let Some(decoded) = decoded else {
-                                return;
-                            };
-                            let mut store = lock(images);
-                            let id = store.insert(key, decoded);
-                            let image = store.get(id).expect("just inserted").clone();
-                            (id, image, true)
-                        }
-                    };
-                    let term = &mut **guard.get_or_insert_with(|| term.lock_unfair());
-                    // The screen is known only once the output buffered in a
-                    // synchronized update is applied.
-                    let mut alt = false;
-                    let cursor_up = request.cursor_up;
-                    with_flushed_sync(parser, term, |term| {
-                        // `ESC 7` and `CSI A` are applied only by the flush.
-                        let hidden = image::rows_above_screen(term, cursor_up);
-                        image::place(term, id, &image, hidden);
-                        alt = term.mode().contains(TermMode::ALT_SCREEN);
-                    });
-                    let mut store = lock(images);
-                    store.placed(id, alt);
-                    // Memory only grows with new images; cache hits don't
-                    // need to scan the grid.
-                    if inserted {
-                        store.evict(term);
-                    }
-                }
-                ScanEvent::Graphics(request) => {
-                    if *input.shutdown_requested {
-                        return;
-                    }
-                    let transfer = match kitty.accept(&request.control, request.payload) {
-                        Accepted::Pending => return,
-                        Accepted::Rejected(text) => {
-                            if let Some(text) = text {
-                                let term = &mut **guard.get_or_insert_with(|| term.lock_unfair());
-                                with_flushed_sync(parser, term, |_| listener.reply(text));
-                            }
-                            return;
-                        }
-                        Accepted::Complete(transfer) => transfer,
-                    };
-                    let geometry = CellGeometry::from(listener.window_size());
-                    let job = kitty::plan(&lock(images), transfer, geometry);
-                    let prepared = if job.needs_work() {
-                        // Decoding and scaling take a while: let the main
-                        // thread draw meanwhile.
-                        drop(guard.take());
-                        drop(lease.take());
-                        service(&mut input);
-                        if *input.shutdown_requested {
-                            return;
-                        }
-                        let prepared = work_serving(&mut input, || kitty::prepare(job));
-                        if *input.shutdown_requested {
-                            return;
-                        }
-                        lease = Some(term.lease());
-                        let Some(prepared) = prepared else {
-                            return;
-                        };
-                        prepared
-                    } else {
-                        kitty::prepare(job)
-                    };
-                    let term = &mut **guard.get_or_insert_with(|| term.lock_unfair());
-                    let cursor_up = request.cursor_up;
-                    // The screen is known only once the output buffered in a
-                    // synchronized update is applied, and replies stay in
-                    // stream order.
-                    with_flushed_sync(parser, term, |term| {
-                        let reply = kitty::apply(prepared, term, &mut lock(images), cursor_up);
-                        if let Some(text) = reply {
-                            listener.reply(text);
-                        }
-                    });
-                }
-            });
-            if self.shutdown_requested {
-                break;
-            }
-            processed += n;
-            if processed >= MAX_LOCKED_READ {
-                capped = true;
-                break;
+                Flow::Shutdown => break,
             }
         }
-        drop(guard);
-        drop(lease);
-        // Redraw, but not in the middle of a synchronized update unless a
-        // frame or text before it was applied: its end, or its timeout in
-        // `run`, wakes the main thread.
-        if processed > 0
-            && (applied || outside_text || self.parser.sync_timeout().sync_timeout().is_none())
-        {
-            self.listener.send_event(Event::Wakeup);
-        }
+        pass.finish();
         Ok(capped)
     }
 
@@ -755,21 +539,52 @@ struct PtyInput<'a> {
     shutdown_requested: &'a mut bool,
 }
 
-/// Take pending messages and write what the PTY accepts, without blocking,
-/// between inline images.
-fn service(input: &mut PtyInput<'_>) {
-    while !*input.shutdown_requested
-        && let Ok(msg) = input.rx.try_recv()
-    {
-        handle_msg(
-            msg,
-            input.write_list,
-            input.resize,
-            input.shutdown_requested,
-        );
+impl Serve for PtyInput<'_> {
+    /// Take pending messages and write what the PTY accepts, without
+    /// blocking, between inline images.
+    fn service(&mut self) {
+        while !*self.shutdown_requested
+            && let Ok(msg) = self.rx.try_recv()
+        {
+            handle_msg(msg, self.write_list, self.resize, self.shutdown_requested);
+        }
+        // A failure shows again when the loop writes next.
+        let _ = write_pending(self.pty, self.write_list, self.written, self.budget);
     }
-    // A failure shows again when the loop writes next.
-    let _ = write_pending(input.pty, input.write_list, input.written, input.budget);
+
+    /// Run `work` on a worker thread. This thread meanwhile takes the
+    /// messages for the PTY, so keystrokes and resizes aren't held up by a
+    /// large image. None if the worker panicked.
+    fn work_serving<R: Send>(&mut self, work: impl FnOnce() -> R + Send) -> Option<R> {
+        std::thread::scope(|scope| {
+            let tx = self.tx.clone();
+            let worker = scope.spawn(move || {
+                let result = work();
+                let _ = tx.send(Msg::Decoded);
+                result
+            });
+            while !worker.is_finished() {
+                match self.rx.recv_timeout(DECODE_POLL) {
+                    Ok(msg) => {
+                        handle_msg(msg, self.write_list, self.resize, self.shutdown_requested);
+                        // A failure shows again when the loop writes next.
+                        let _ = write_pending(self.pty, self.write_list, self.written, self.budget);
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(DECODE_POLL),
+                }
+            }
+            // A panic in the worker counts as failed work.
+            worker
+                .join()
+                .inspect_err(|_| tracing::warn!("image worker panicked"))
+                .ok()
+        })
+    }
+
+    fn shutdown_requested(&self) -> bool {
+        *self.shutdown_requested
+    }
 }
 
 /// Reading the master fails with EIO once the slave hung up (Linux).
@@ -819,68 +634,6 @@ fn write_pending(
         }
     }
     Ok(())
-}
-
-fn decode(
-    request: &ImageRequest,
-    args: &image::ImageArgs,
-    geometry: CellGeometry,
-) -> Option<TermImage> {
-    image::decode(request, args, geometry)
-        .inspect_err(|err| tracing::debug!(%err, "inline image ignored"))
-        .ok()
-}
-
-/// Run `work` on a worker thread. This thread meanwhile takes the messages
-/// for the PTY, so keystrokes and resizes aren't held up by a large image.
-/// None if the worker panicked.
-fn work_serving<R: Send>(input: &mut PtyInput<'_>, work: impl FnOnce() -> R + Send) -> Option<R> {
-    std::thread::scope(|scope| {
-        let tx = input.tx.clone();
-        let worker = scope.spawn(move || {
-            let result = work();
-            let _ = tx.send(Msg::Decoded);
-            result
-        });
-        while !worker.is_finished() {
-            match input.rx.recv_timeout(DECODE_POLL) {
-                Ok(msg) => {
-                    handle_msg(
-                        msg,
-                        input.write_list,
-                        input.resize,
-                        input.shutdown_requested,
-                    );
-                    // A failure shows again when the loop writes next.
-                    let _ = write_pending(input.pty, input.write_list, input.written, input.budget);
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(DECODE_POLL),
-            }
-        }
-        // A panic in the worker counts as failed work.
-        worker
-            .join()
-            .inspect_err(|_| tracing::warn!("image worker panicked"))
-            .ok()
-    })
-}
-
-/// Run `action` with the output buffered in a synchronized update (DEC
-/// 2026) applied first, so images and replies stay in stream order. The
-/// update continues afterwards.
-fn with_flushed_sync(
-    parser: &mut Processor,
-    term: &mut Term<Listener>,
-    action: impl FnOnce(&mut Term<Listener>),
-) {
-    if parser.sync_timeout().sync_timeout().is_some() {
-        parser.stop_sync(term);
-        action(term);
-        parser.advance(term, BSU);
-    } else {
-        action(term);
-    }
 }
 
 #[cfg(test)]
