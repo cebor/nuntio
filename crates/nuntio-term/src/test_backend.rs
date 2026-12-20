@@ -26,7 +26,8 @@ enum Chunk {
     Data(Vec<u8>),
     /// A read of 0 bytes.
     Eof,
-    /// A read failing with EIO.
+    /// A read failing with EIO: a hang-up only on Linux.
+    #[cfg(target_os = "linux")]
     Eio,
 }
 
@@ -125,6 +126,7 @@ impl Script {
     }
 
     /// The next read fails with EIO.
+    #[cfg(target_os = "linux")]
     pub(crate) fn eio(&self) {
         self.data(|inner| inner.chunks.push_back(Chunk::Eio));
     }
@@ -244,6 +246,7 @@ impl Scripted {
                 Ok(n)
             }
             Some(Chunk::Eof) => Ok(0),
+            #[cfg(target_os = "linux")]
             Some(Chunk::Eio) => Err(io::Error::from_raw_os_error(libc::EIO)),
             None => match &inner.endless {
                 Some(chunk) => Ok(piece(chunk, buf)),
