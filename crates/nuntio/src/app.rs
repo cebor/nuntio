@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use nuntio_config::{
     Color, Config, ConfigWatcher, DEFAULT_THEME, StatusItem, Theme, ThemeSelection, ThemeSet,
 };
-use nuntio_render::{FrameStatus, GpuOptions, Renderer};
+use nuntio_render::{FrameStatus, Renderer, RendererSpec};
 use nuntio_term::{Palette, PasteSource, Rgb, TermEvent, TermOptions, TermSize};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
@@ -49,8 +49,6 @@ use app_update::UpdateState;
 const MIN_FONT_SIZE: f32 = 4.0;
 const MAX_FONT_SIZE: f32 = 72.0;
 
-/// Shown when `window.gpu_acceleration` is off but the system has no software renderer.
-const NO_SOFTWARE_RENDERER: &str = "no software renderer available, nuntio keeps using the GPU";
 /// Shown when a stalled GPU (e.g. its memory filled by a game) made nuntio switch to the CPU.
 const STALLED_GPU: &str = "the GPU stopped delivering frames (is its memory full?); drawing on the CPU, the GPU is tried again later";
 
@@ -170,11 +168,6 @@ fn chrome(
 /// compositing performance, so only then.
 fn wants_transparency(chrome: Chrome, config: &Config) -> bool {
     chrome.draws_corners() || config.window.opacity < 1.0
-}
-
-/// A warning if `software` was wanted but the renderer runs on the GPU.
-fn software_warning(software: bool, renderer: &Renderer) -> Option<String> {
-    (software && !renderer.software()).then(|| NO_SOFTWARE_RENDERER.into())
 }
 
 /// Ask Windows 11 to round the corners of our undecorated window, as it
@@ -807,7 +800,7 @@ impl Core {
             && software != state.renderer.software()
         {
             if software && !state.renderer.offers_software() {
-                warnings.push(NO_SOFTWARE_RENDERER.into());
+                warnings.push(nuntio_render::NO_SOFTWARE_RENDERER.into());
             } else {
                 rebuilt = true;
                 match self.rebuild_renderer(state, software, false) {
@@ -912,89 +905,37 @@ impl Core {
         event_loop.exit();
     }
 
-    /// `transparent`: the window was created transparent (see
-    /// `wants_transparency`).
-    /// `software`: prefer a software renderer over the GPU.
-    fn create_renderer(
-        &self,
-        window: &Arc<Window>,
-        transparent: bool,
-        software: bool,
-    ) -> Result<Renderer> {
+    /// What a renderer for `window` is created from. `transparent`: the
+    /// window was created transparent (see `wants_transparency`).
+    fn renderer_spec(&self, window: &Arc<Window>, transparent: bool) -> RendererSpec<Arc<Window>> {
         let size = window.inner_size();
-        Ok(Renderer::new(
-            window.clone(),
-            size.width,
-            size.height,
-            window.scale_factor(),
-            self.config.font.family.clone(),
-            self.font_size,
-            GpuOptions {
-                transparent,
-                software,
-            },
-        )?)
+        RendererSpec {
+            window: window.clone(),
+            width: size.width,
+            height: size.height,
+            scale_factor: window.scale_factor(),
+            font_family: self.config.font.family.clone(),
+            font_size: self.font_size,
+            transparent,
+        }
     }
 
-    /// Swap the window's renderer for a new one. The old one gives up the
-    /// window's surface first, as a window takes only one swapchain. If the
-    /// renderer for `software` can't be created, the other kind is tried, so
-    /// the window doesn't end up without one. If neither can be created, the
-    /// old renderer takes the surface back and keeps drawing, with a warning
-    /// that says so. Returns the warnings about the new renderer, and an
-    /// error only if the window is left without one. `quiet`:
-    /// leave out those that only repeat the setup (the font, no software
-    /// renderer), for a renderer that replaces a lost one.
+    /// Swap the window's renderer for a new one (see `Renderer::rebuild`).
+    /// Returns the warnings about the new renderer, and an error only if
+    /// the window is left without one.
     fn rebuild_renderer(
         &self,
         state: &mut WindowState,
         software: bool,
         quiet: bool,
     ) -> Result<Vec<String>> {
-        let kind = |software| if software { "software" } else { "GPU" };
-        state.renderer.release_surface();
-        let mut warnings = Vec::new();
-        let mut renderer = match self.create_renderer(&state.window, state.transparent, software) {
-            Ok(renderer) => {
-                if !quiet {
-                    warnings.extend(software_warning(software, &renderer));
-                }
-                renderer
-            }
-            Err(err) => match self.create_renderer(&state.window, state.transparent, !software) {
-                Ok(renderer) => {
-                    warnings.push(format!(
-                        "failed to create the {} renderer, using the {} one instead: {err:#}",
-                        kind(software),
-                        kind(!software),
-                    ));
-                    renderer
-                }
-                Err(fallback) => {
-                    let failure = format!(
-                        "{} renderer: {err:#}; {} renderer: {fallback:#}",
-                        kind(software),
-                        kind(!software),
-                    );
-                    state
-                        .renderer
-                        .restore_surface(state.window.clone())
-                        .with_context(|| format!("no renderer left ({failure})"))?;
-                    state.window.request_redraw();
-                    warnings.push(format!(
-                        "failed to switch the renderer, keeping the current one ({failure})"
-                    ));
-                    return Ok(warnings);
-                }
-            },
-        };
-        if !quiet {
-            warnings.extend(renderer.take_font_warning());
+        let spec = self.renderer_spec(&state.window, state.transparent);
+        let rebuilt = state.renderer.rebuild(&spec, software, quiet)?;
+        if rebuilt.replaced {
+            state.update_min_size(&self.config);
         }
-        state.renderer = renderer;
-        state.update_min_size(&self.config);
         state.window.request_redraw();
-        Ok(warnings)
+        Ok(rebuilt.warnings)
     }
 
     fn window_attributes(&self) -> WindowAttributes {
@@ -1047,11 +988,11 @@ impl Core {
             round_corners(&window);
         }
         let software = !self.config.window.gpu_acceleration;
-        let mut renderer = self.create_renderer(&window, transparent, software)?;
+        let mut renderer = Renderer::create(&self.renderer_spec(&window, transparent), software)?;
         let warnings: Vec<_> = renderer
             .take_font_warning()
             .into_iter()
-            .chain(software_warning(software, &renderer))
+            .chain(nuntio_render::software_warning(software, &renderer))
             .collect();
         self.notify(Banner::config(Severity::Warning, warnings));
         self.set_os_dark(None, window.theme() != Some(WindowTheme::Light));

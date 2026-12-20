@@ -229,9 +229,10 @@ flowchart TD
 
 `Renderer` ([`crates/nuntio-render`](crates/nuntio-render)):
 
-- `new`, `render(&Frame) -> FrameStatus`, `resize`.
+- `create(&RendererSpec, software)`, `render(&Frame) -> FrameStatus`, `resize`.
 - `set_font_family` / `set_font_size` clear the glyph caches.
-- `release_surface` / `restore_surface` let a successor renderer take over the window (software fallback when `window.gpu_acceleration` changes).
+- `rebuild` (`rebuild.rs`) swaps the renderer for one of the other kind on the same window (`window.gpu_acceleration` changes, lost device, GPU re-probe): the old one releases its surface, the requested kind is tried, then the other, and the old one restores its surface if neither works.
+- `GpuContext` (`gpu.rs`) carries out what `SurfaceState` (`surface_state.rs`, no wgpu) decides: when the surface is configured (pending resize, suboptimal frame) and what each `get_current_texture` outcome means for the frame.
 - `capture` (feature `capture`) renders offscreen.
 
 Pipeline:

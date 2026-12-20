@@ -261,7 +261,7 @@ pub struct Capture {
 }
 
 pub struct Renderer {
-    gpu: GpuContext,
+    pub(crate) gpu: GpuContext,
     fonts: Fonts,
     mask_atlas: Atlas,
     color_atlas: Atlas,
@@ -403,23 +403,6 @@ impl Renderer {
             skip_missing: false,
             instances_truncated: false,
         })
-    }
-
-    /// Give up the window's surface, so that a new renderer can be created
-    /// for the same window. Frames report `Lost` until then, or until
-    /// `restore_surface`.
-    pub fn release_surface(&mut self) {
-        self.gpu.release_surface();
-    }
-
-    /// Take the window's surface back after `release_surface`, when no new
-    /// renderer could be created. `window` is the one this renderer was
-    /// created for.
-    pub fn restore_surface<W>(&mut self, window: W) -> Result<(), RenderError>
-    where
-        W: HasWindowHandle + HasDisplayHandle + Debug + Send + Sync + 'static,
-    {
-        self.gpu.restore_surface(window)
     }
 
     /// Drawing happens on the CPU (a software adapter).

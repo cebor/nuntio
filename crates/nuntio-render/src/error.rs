@@ -15,6 +15,13 @@ pub enum RenderError {
     Configure(String),
     #[error(transparent)]
     Fonts(#[from] crate::font::NoFontsError),
+    /// Neither kind of renderer could be created and the old one couldn't
+    /// take its surface back (`source`).
+    #[error("no renderer left ({failure})")]
+    NoRenderer {
+        failure: String,
+        source: Box<RenderError>,
+    },
     #[cfg(feature = "capture")]
     #[error("failed to capture the frame: {0}")]
     Capture(String),

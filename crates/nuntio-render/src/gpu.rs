@@ -6,6 +6,7 @@ use std::time::Duration;
 use wgpu::rwh::{HasDisplayHandle, HasWindowHandle};
 
 use crate::RenderError;
+use crate::surface_state::{Acquired, SurfaceState, Verdict};
 
 /// How long giving up a surface waits for the GPU to finish the last frame.
 const RELEASE_WAIT: Duration = Duration::from_secs(2);
@@ -52,11 +53,8 @@ pub(crate) struct GpuContext {
     config: wgpu::SurfaceConfiguration,
     /// The surface blends with what is behind the window.
     transparent: bool,
-    /// The last frame was suboptimal; reconfigure once it has been presented.
-    reconfigure: bool,
-    /// The window's new size, applied to the surface right before the next
-    /// frame: several resizes between two frames cost one configure.
-    pending_size: Option<(u32, u32)>,
+    /// The configured size, a pending one and whether to reconfigure.
+    state: SurfaceState,
     /// The adapter renders on the CPU.
     software: bool,
     /// The device was lost or reported an error nobody captured; the
@@ -166,10 +164,9 @@ impl GpuContext {
                         surface: Some(surface),
                         device,
                         queue,
+                        state: SurfaceState::new((config.width, config.height)),
                         config,
                         transparent,
-                        reconfigure: false,
-                        pending_size: None,
                         software: info.device_type == wgpu::DeviceType::Cpu,
                         lost,
                         #[cfg(windows)]
@@ -300,7 +297,7 @@ impl GpuContext {
         let surface = self.new_surface(&self.instance, window)?;
         configure_checked(&surface, &self.device, &self.config)?;
         self.surface = Some(surface);
-        self.reconfigure = false;
+        self.state.restored();
         self.configured();
         Ok(())
     }
@@ -354,18 +351,13 @@ impl GpuContext {
     }
 
     pub(crate) fn resize(&mut self, width: u32, height: u32) {
-        if width == 0 || height == 0 {
-            return;
-        }
         // The surface can't be larger than the largest texture.
         let max = self.device.limits().max_texture_dimension_2d;
-        let size = (width.min(max), height.min(max));
-        self.pending_size = (size != (self.config.width, self.config.height)).then_some(size);
+        self.state.resize(width, height, max);
     }
 
     pub(crate) fn size(&self) -> (u32, u32) {
-        self.pending_size
-            .unwrap_or((self.config.width, self.config.height))
+        self.state.size()
     }
 
     /// Frames reach the window through a DirectComposition layer.
@@ -415,42 +407,50 @@ impl GpuContext {
         if self.busy() {
             return Err(FrameStatus::Busy);
         }
-        if let Some((width, height)) = self.pending_size.take() {
-            // Includes any reconfigure a suboptimal frame asked for.
-            self.reconfigure = false;
-            let previous = (self.config.width, self.config.height);
-            (self.config.width, self.config.height) = (width, height);
-            if !self.configure() {
-                (self.config.width, self.config.height) = previous;
+        if let Some(size) = self.state.begin_frame() {
+            (self.config.width, self.config.height) = size;
+            let ok = self.configure();
+            self.state.configured(ok);
+            if !ok {
+                (self.config.width, self.config.height) = self.state.configured_size();
             }
-        } else if std::mem::take(&mut self.reconfigure) {
-            let _ = self.configure();
         }
         let Some(surface) = &self.surface else {
             return Err(FrameStatus::Lost);
         };
         let result = surface.get_current_texture();
-        if let Some(status) = status_without_texture(&result) {
-            if matches!(result, wgpu::CurrentSurfaceTexture::Outdated) {
+        match self.state.acquired(outcome(&result)) {
+            Verdict::Draw => match result {
+                wgpu::CurrentSurfaceTexture::Success(frame)
+                | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => Ok(frame),
+                _ => unreachable!("only results with a texture are drawn"),
+            },
+            Verdict::Reconfigure => {
                 let _ = self.configure();
+                Err(FrameStatus::Skipped)
             }
-            if matches!(result, wgpu::CurrentSurfaceTexture::Timeout) {
-                tracing::warn!(
-                    "no surface texture within wgpu's 1 s timeout: the GPU or compositor is stuck"
-                );
+            Verdict::Skip(status) => {
+                if status == FrameStatus::TimedOut {
+                    tracing::warn!(
+                        "no surface texture within wgpu's 1 s timeout: the GPU or compositor is stuck"
+                    );
+                }
+                Err(status)
             }
-            return Err(status);
         }
-        match result {
-            wgpu::CurrentSurfaceTexture::Success(frame) => Ok(frame),
-            wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
-                // Configuring while the frame is alive panics; do it next time.
-                self.reconfigure = true;
-                Ok(frame)
-            }
-            // `status_without_texture` handled every result without a frame.
-            _ => Err(FrameStatus::Lost),
-        }
+    }
+}
+
+/// How acquiring a texture ended.
+fn outcome(result: &wgpu::CurrentSurfaceTexture) -> Acquired {
+    match result {
+        wgpu::CurrentSurfaceTexture::Success(_) => Acquired::Success,
+        wgpu::CurrentSurfaceTexture::Suboptimal(_) => Acquired::Suboptimal,
+        wgpu::CurrentSurfaceTexture::Outdated => Acquired::Outdated,
+        wgpu::CurrentSurfaceTexture::Timeout => Acquired::Timeout,
+        wgpu::CurrentSurfaceTexture::Occluded => Acquired::Occluded,
+        wgpu::CurrentSurfaceTexture::Lost => Acquired::Lost,
+        wgpu::CurrentSurfaceTexture::Validation => Acquired::Validation,
     }
 }
 
@@ -646,50 +646,4 @@ fn watch_device(device: &wgpu::Device) -> Arc<AtomicBool> {
         flag.store(true, Ordering::Release);
     }));
     lost
-}
-
-/// The frame status for a surface result that came without a texture, or
-/// `None` if there is a texture to draw into.
-fn status_without_texture(result: &wgpu::CurrentSurfaceTexture) -> Option<FrameStatus> {
-    match result {
-        wgpu::CurrentSurfaceTexture::Success(_) | wgpu::CurrentSurfaceTexture::Suboptimal(_) => {
-            None
-        }
-        wgpu::CurrentSurfaceTexture::Outdated => Some(FrameStatus::Skipped),
-        wgpu::CurrentSurfaceTexture::Timeout => Some(FrameStatus::TimedOut),
-        wgpu::CurrentSurfaceTexture::Occluded => Some(FrameStatus::Paused),
-        wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Validation => {
-            Some(FrameStatus::Lost)
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn surface_results_without_a_texture_map_to_statuses() {
-        use wgpu::CurrentSurfaceTexture as Result;
-        assert_eq!(
-            status_without_texture(&Result::Outdated),
-            Some(FrameStatus::Skipped)
-        );
-        assert_eq!(
-            status_without_texture(&Result::Timeout),
-            Some(FrameStatus::TimedOut)
-        );
-        assert_eq!(
-            status_without_texture(&Result::Occluded),
-            Some(FrameStatus::Paused)
-        );
-        assert_eq!(
-            status_without_texture(&Result::Lost),
-            Some(FrameStatus::Lost)
-        );
-        assert_eq!(
-            status_without_texture(&Result::Validation),
-            Some(FrameStatus::Lost)
-        );
-    }
 }
