@@ -247,7 +247,7 @@ Glyphs come from cosmic-text (shaping, fallback, emoji vs text presentation). Bo
 
 Color: the surface format is forced to non-sRGB, so theme sRGB values reach the screen unchanged. On macOS the `CAMetalLayer` colorspace is set to sRGB.
 
-GPU selection honors `WGPU_BACKEND`, `WGPU_ADAPTER_NAME` and `WGPU_POWER_PREF`; adapters that can't present to the surface are skipped. On Windows, opaque windows prefer DX12 and present through DirectComposition (`dcomp.rs`); transparent windows stay on Vulkan.
+GPU selection honors `WGPU_BACKEND`, `WGPU_ADAPTER_NAME` and `WGPU_POWER_PREF`; adapters that can't present to the surface are skipped, and on Linux GPUs with a connected monitor (`/sys/class/drm`) go before the power preference: GNOME drops a client whose buffers come from a GPU without one. On Windows, opaque windows prefer DX12 and present through DirectComposition (`dcomp.rs`); transparent windows stay on Vulkan.
 
 `FrameStatus` handling: `RenderHealth::on_frame` (`render_health.rs`, one per window) turns each status into a `HealthAction` that `Core::redraw_requested` carries out:
 

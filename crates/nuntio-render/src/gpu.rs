@@ -456,9 +456,10 @@ fn outcome(result: &wgpu::CurrentSurfaceTexture) -> Acquired {
 
 /// The adapters that claim to support `surface`, best first: those named by
 /// `WGPU_ADAPTER_NAME`, then on Windows DX12 ones (see below), then with
-/// `software` the CPU ones (without it they come last), then the GPU wgpu
-/// picks for the power preference (`WGPU_POWER_PREF`, low power by default),
-/// then the rest.
+/// `software` the CPU ones (without it they come last), then on Linux GPUs
+/// with a monitor attached (see `display_gpus`), then the GPU wgpu picks for
+/// the power preference (`WGPU_POWER_PREF`, low power by default), then the
+/// rest.
 fn adapters(
     instance: &wgpu::Instance,
     surface: &wgpu::Surface<'_>,
@@ -496,6 +497,10 @@ fn adapters(
     // windows get no DirectComposition layer (see `composition_layer`), so
     // they keep Vulkan. `WGPU_BACKEND` limits the backends and decides by itself.
     let prefer_dx12 = cfg!(windows) && !transparent && !backend_forced();
+    let displays = display_gpus();
+    if !displays.is_empty() {
+        tracing::debug!(?displays, "GPUs with a monitor");
+    }
     let rank = |adapter: &wgpu::Adapter| {
         let info = adapter.get_info();
         let named = wanted
@@ -507,7 +512,8 @@ fn adapters(
             (p.vendor, p.device, &p.name) == (info.vendor, info.device, &info.name)
         });
         let wrong_kind = (info.device_type == wgpu::DeviceType::Cpu) != software;
-        (!named, other_backend, wrong_kind, !preferred)
+        let off_display = !displays.is_empty() && !displays.contains(&info.device_pci_bus_id);
+        (!named, other_backend, wrong_kind, off_display, !preferred)
     };
     adapters.sort_by_key(rank);
     if let Some(name) = &wanted
@@ -516,6 +522,47 @@ fn adapters(
         tracing::warn!("no GPU adapter matches WGPU_ADAPTER_NAME={name:?}");
     }
     Ok(adapters)
+}
+
+/// PCI addresses (`0000:01:00.0`) of the GPUs a monitor is connected to,
+/// from `/sys/class/drm`. The compositor shows windows from those; one drawn
+/// on another GPU has to be imported there, which fails with GNOME on an
+/// NVIDIA card and an AMD iGPU without monitor (the low-power pick): the
+/// compositor ends the Wayland connection. On a laptop the built-in display
+/// hangs on the iGPU, so the low-power GPU stays the pick there. Empty where
+/// unknown, which leaves the order alone.
+#[cfg(target_os = "linux")]
+fn display_gpus() -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
+        return Vec::new();
+    };
+    let mut gpus = Vec::new();
+    for entry in entries.flatten() {
+        // Connectors (`card2-DP-4`) sit next to their card (`card2`).
+        let name = entry.file_name();
+        let Some((card, _)) = name.to_str().and_then(|name| name.split_once('-')) else {
+            continue;
+        };
+        let connected = std::fs::read_to_string(entry.path().join("status"))
+            .is_ok_and(|status| status.trim() == "connected");
+        if !connected {
+            continue;
+        }
+        let device = std::fs::canonicalize(format!("/sys/class/drm/{card}/device"));
+        if let Some(pci) = device
+            .ok()
+            .and_then(|path| Some(path.file_name()?.to_str()?.to_owned()))
+            && !gpus.contains(&pci)
+        {
+            gpus.push(pci);
+        }
+    }
+    gpus
+}
+
+#[cfg(not(target_os = "linux"))]
+fn display_gpus() -> Vec<String> {
+    Vec::new()
 }
 
 /// Whether `WGPU_BACKEND` limits the backends, in which case the choice of
