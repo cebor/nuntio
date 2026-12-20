@@ -19,6 +19,7 @@ mod mouse;
 mod mux;
 mod pane_env;
 mod pane_tree;
+mod paste;
 mod pasted_images;
 mod render_health;
 mod search_bar;

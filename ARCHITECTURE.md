@@ -219,7 +219,7 @@ flowchart TD
 
   Then it either reports to the program (`mouse::encode_report`: X10, SGR 1006, UTF-8 1005; reporting is bypassed while Shift is held) or starts a selection.
 - Paste:
-  1. The `clipboard-read` thread reads the clipboard and sends `UserEvent::Paste`.
+  1. The `clipboard-read` thread reads the clipboard and sends `UserEvent::Paste`; `paste::plan` ([`paste.rs`](crates/nuntio/src/paste.rs)) decides where the content goes (pane, find bar, dropped) and `paste::delivery` whether it needs confirmation.
   2. `confirm_paste`: multi-line text without bracketed paste needs a second paste to confirm.
   3. `TermHandle::paste` sends it.
   4. Images go to `PastedImages`, which writes a PNG and pastes its path, quoted by `shell_words::path_word` (as are dropped files).

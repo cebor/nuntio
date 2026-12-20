@@ -24,6 +24,7 @@ use crate::link_lookup::{Answer, Lookups, Request};
 use crate::menu::{MenuKind, Step};
 use crate::mouse::{Button, MouseAction};
 use crate::pane_tree::Axis;
+use crate::paste::{self, Delivery, Plan};
 use crate::shell_words::path_word;
 use crate::shells::{self, Launch};
 use crate::tab_bar::BarHit;
@@ -36,47 +37,6 @@ use crate::window::{TabDrag, WindowState};
 enum Grab {
     Move,
     Resize(ResizeDirection),
-}
-
-/// Why pasting `text` without bracketed paste needs confirmation: each
-/// line break works like Enter, so the shell runs the lines at once.
-fn paste_warning(text: &str) -> Option<String> {
-    if !text.contains(['\n', '\r']) {
-        return None;
-    }
-    let lines = text.lines().filter(|line| !line.trim().is_empty()).count();
-    Some(if lines > 1 {
-        format!("{lines} lines would run at once; paste again to run them")
-    } else {
-        "the text has a line break and would run at once; paste again to run it".into()
-    })
-}
-
-/// Where pasted text goes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PasteTarget {
-    /// Nowhere: the pane closed while the clipboard was read.
-    Drop,
-    FindBar,
-    Pane,
-}
-
-/// Where text read for a paste into a pane goes. The clipboard feeds the
-/// find bar while the pane is focused and the bar open; the primary
-/// selection (middle click) always goes to the pane clicked.
-fn text_target(
-    source: PasteSource,
-    pane_alive: bool,
-    pane_focused: bool,
-    search_open: bool,
-) -> PasteTarget {
-    if !pane_alive {
-        PasteTarget::Drop
-    } else if source == PasteSource::Clipboard && pane_focused && search_open {
-        PasteTarget::FindBar
-    } else {
-        PasteTarget::Pane
-    }
 }
 
 /// Whether Alt should act as Meta (ESC prefix). On macOS Option composes
@@ -358,24 +318,22 @@ impl Core {
             source,
             content,
         } = paste;
-        let alive = state.pane(pane).is_some();
-        let focused = state.content().focused() == pane;
-        let search_open = state.search.is_some();
-        match content {
-            Pasted::Nothing => {}
-            Pasted::Text(text) => match text_target(source, alive, focused, search_open) {
-                PasteTarget::Drop => {}
-                // Pasting into the find bar extends the query.
-                PasteTarget::FindBar => {
-                    state.search_append(text.lines().next().unwrap_or(""));
-                }
-                PasteTarget::Pane => self.paste(state, pane, text, source),
-            },
+        let target = paste::Target {
+            alive: state.pane(pane).is_some(),
+            focused: state.content().focused() == pane,
+            search_open: state.search.is_some(),
+        };
+        let paste_events = || state.pane(pane).is_some_and(|p| p.term.paste_events());
+        let plan = paste::plan(&content, source, target, paste_events);
+        match (plan, content) {
+            (Plan::Drop, _) => {}
+            // Pasting into the find bar extends the query.
+            (Plan::FindBar, Pasted::Text(text)) => {
+                state.search_append(text.lines().next().unwrap_or(""));
+            }
+            (Plan::Text, Pasted::Text(text)) => self.paste(state, pane, text, source),
             // Like dropped files: each path a shell word with a space after it.
-            Pasted::Files(paths) => {
-                if search_open {
-                    return;
-                }
+            (Plan::Paths, Pasted::Files(paths)) => {
                 let Some(target) = state.pane(pane) else {
                     return;
                 };
@@ -387,11 +345,14 @@ impl Core {
                 self.paste(state, pane, words, PasteSource::Clipboard);
             }
             // Pasted like a dropped file: AI CLIs attach image paths.
-            Pasted::Image(image) => {
-                if !alive || search_open {
-                    return;
-                }
-                if state.pane(pane).is_some_and(|p| p.term.paste_events()) {
+            (
+                Plan::Image {
+                    offer_png,
+                    ctrl_v_on_error,
+                },
+                Pasted::Image(image),
+            ) => {
+                if offer_png {
                     match crate::pasted_images::encode_png(&image) {
                         Ok(png) => {
                             self.pending_paste = None;
@@ -404,7 +365,7 @@ impl Core {
                         }
                         Err(err) => {
                             tracing::warn!("failed to encode the clipboard image: {err:#}");
-                            if focused {
+                            if ctrl_v_on_error {
                                 send_ctrl_v(state);
                             }
                             return;
@@ -420,17 +381,14 @@ impl Core {
                     }
                     Err(err) => {
                         tracing::warn!("failed to save the clipboard image: {err:#}");
-                        if focused {
+                        if ctrl_v_on_error {
                             send_ctrl_v(state);
                         }
                     }
                 }
             }
-            Pasted::UnreadableImage => {
-                if alive && focused && !search_open {
-                    send_ctrl_v(state);
-                }
-            }
+            (Plan::CtrlV, _) => send_ctrl_v(state),
+            (plan, content) => unreachable!("{plan:?} doesn't fit {content:?}"),
         }
     }
 
@@ -451,19 +409,17 @@ impl Core {
         let guarded =
             target.term.paste_events() || target.term.mode().contains(TermMode::BRACKETED_PASTE);
         self.dismiss_banner(Topic::Paste);
-        let warning = if self.config.confirm_paste && !guarded {
-            paste_warning(&text)
-        } else {
-            None
-        };
-        let Some(message) = warning else {
-            self.pending_paste = None;
-            target.term.paste(&text, source);
-            return;
-        };
-        match Confirmation::confirm(&mut self.pending_paste, (pane, text), Instant::now()) {
-            Some((_, text)) => target.term.paste(&text, source),
-            None => self.ask_to_repeat(Topic::Paste, message),
+        match paste::delivery(&text, self.config.confirm_paste, guarded) {
+            Delivery::Write => {
+                self.pending_paste = None;
+                target.term.paste(&text, source);
+            }
+            Delivery::Confirm(message) => {
+                match Confirmation::confirm(&mut self.pending_paste, (pane, text), Instant::now()) {
+                    Some((_, text)) => target.term.paste(&text, source),
+                    None => self.ask_to_repeat(Topic::Paste, message),
+                }
+            }
         }
     }
 
@@ -1118,31 +1074,6 @@ fn start_selection(state: &mut WindowState, point: GridPoint) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn pastes_with_line_breaks_are_confirmed() {
-        assert_eq!(paste_warning("ls -la"), None);
-        assert_eq!(
-            paste_warning("rm -rf build\n").as_deref(),
-            Some("the text has a line break and would run at once; paste again to run it")
-        );
-        assert_eq!(
-            paste_warning("cd /tmp\r\nls\n\nmake\n").as_deref(),
-            Some("3 lines would run at once; paste again to run them")
-        );
-    }
-
-    #[test]
-    fn text_goes_to_the_pane_asked_for() {
-        use PasteSource::{Clipboard, Primary};
-        use PasteTarget::{Drop, FindBar, Pane};
-
-        assert_eq!(text_target(Clipboard, false, true, true), Drop, "pane gone");
-        assert_eq!(text_target(Clipboard, true, true, true), FindBar);
-        assert_eq!(text_target(Clipboard, true, true, false), Pane);
-        assert_eq!(text_target(Clipboard, true, false, true), Pane, "unfocused");
-        assert_eq!(text_target(Primary, true, true, true), Pane, "middle click");
-    }
 
     #[test]
     fn alt_is_meta_outside_macos() {
