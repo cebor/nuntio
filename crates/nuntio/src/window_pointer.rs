@@ -316,7 +316,7 @@ impl WindowState {
     /// Grid cell of the focused pane under a window position, clamped to
     /// its grid.
     pub fn cell_at(&self, config: &Config, pos: PhysicalPosition<f64>) -> GridPoint {
-        self.cell_in(config, self.content().focused, pos)
+        self.cell_in(config, self.content().focused(), pos)
     }
 
     /// Grid cell of pane `id` under a window position, clamped to its grid.
@@ -382,7 +382,7 @@ impl WindowState {
     /// above the focused pane's grid, negative below it, 0 inside.
     pub fn autoscroll_lines(&self, config: &Config, pos: PhysicalPosition<f64>) -> i32 {
         let layout = self.layout(config);
-        let Some(rect) = layout.rect(self.content().focused) else {
+        let Some(rect) = layout.rect(self.content().focused()) else {
             return 0;
         };
         let (_, top) = self.grid_origin(config, rect);
@@ -399,7 +399,7 @@ impl WindowState {
     }
 
     pub fn report(&self, button: Option<Button>, action: MouseAction, point: GridPoint) {
-        self.report_to(self.content().focused, button, action, point);
+        self.report_to(self.content().focused(), button, action, point);
     }
 
     /// Report a mouse event to pane `id` of the active tab, focused or not.
@@ -560,14 +560,14 @@ impl WindowState {
             Axis::Vertical => pos.x,
             Axis::Horizontal => pos.y,
         } as f32;
-        self.content_mut().tree.drag_divider(divider, at);
-        self.resize_terms(config);
-        self.window.request_redraw();
+        let change = self.tabs.drag_divider(divider, at);
+        self.apply(config, change);
     }
 
     /// Reorder tabs by dragging the pressed one along `bar`.
     pub fn drag_tab(
         &mut self,
+        config: &Config,
         mut drag: TabDrag,
         bar: Option<&TabBar>,
         pos: PhysicalPosition<f64>,
@@ -579,10 +579,9 @@ impl WindowState {
             && let Some(target) = bar.and_then(|b| b.drop_index(pos.x as f32))
             && target != drag.index
         {
-            self.tabs.move_tab(drag.index, target);
-            self.reveal_active_tab();
+            let change = self.tabs.move_tab(drag.index, target);
+            self.apply(config, change);
             drag.index = target;
-            self.window.request_redraw();
         }
         self.mouse.tab_drag = Some(drag);
     }
@@ -642,7 +641,7 @@ impl WindowState {
     /// Report pointer motion over the focused pane to its program, once
     /// per cell, if it asked for motion.
     pub fn report_motion(&mut self, config: &Config, pos: PhysicalPosition<f64>) {
-        if self.pane_at(config, pos) != Some(self.content().focused) {
+        if self.pane_at(config, pos) != Some(self.content().focused()) {
             return;
         }
         let point = self.cell_at(config, pos);
@@ -688,7 +687,7 @@ impl WindowState {
         let pos = self.mouse.position;
         let id = pos
             .and_then(|pos| self.pane_at(config, pos))
-            .unwrap_or(self.content().focused);
+            .unwrap_or(self.content().focused());
         let Some(term) = self.content().pane(id).map(|pane| &pane.term) else {
             return;
         };

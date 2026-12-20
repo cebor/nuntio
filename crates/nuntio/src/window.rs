@@ -23,16 +23,16 @@ use crate::menu::{Anchor, Menu, MenuEntry, MenuKind, MenuSection, UpdateStage, V
 use crate::mux::MuxPane;
 use crate::mux::agents::SessionKey;
 use crate::mux::herdr::AgentStatus;
-use crate::pane_tree::{Direction, Layout, PaneTree};
+use crate::pane_tree::{Direction, Layout};
 use crate::render_health::RenderHealth;
 use crate::search_bar::SearchBar;
+use crate::session::{Change, Leaf, Session, TabContent};
 use crate::shell_words::PathSyntax;
 use crate::shells::ShellChoice;
 use crate::status_bar::{Stats, StatusBar};
 use crate::style::{BLACK, Palette, UiMetrics, WHITE};
 use crate::tab_bar::{TabBar, TabBarOptions};
 use crate::tab_title::{self, TitleInfo};
-use crate::tabs::Tabs;
 use crate::wsl::Distro;
 
 #[path = "window_frame.rs"]
@@ -243,36 +243,9 @@ impl Pane {
     }
 }
 
-/// The panes of one tab and how they are split.
-pub struct TabContent {
-    pub tree: PaneTree,
-    pub panes: Vec<Pane>,
-    pub focused: PaneId,
-}
-
-impl TabContent {
-    pub fn new(pane: Pane) -> Self {
-        Self {
-            tree: PaneTree::new(pane.id),
-            focused: pane.id,
-            panes: vec![pane],
-        }
-    }
-
-    pub fn pane(&self, id: PaneId) -> Option<&Pane> {
-        self.panes.iter().find(|p| p.id == id)
-    }
-
-    pub fn pane_mut(&mut self, id: PaneId) -> Option<&mut Pane> {
-        self.panes.iter_mut().find(|p| p.id == id)
-    }
-
-    pub fn focused_pane(&self) -> &Pane {
-        self.pane(self.focused).expect("focused pane exists")
-    }
-
-    pub fn contains(&self, id: PaneId) -> bool {
-        self.pane(id).is_some()
+impl Leaf for Pane {
+    fn id(&self) -> PaneId {
+        self.id
     }
 }
 
@@ -319,7 +292,7 @@ pub struct WindowState {
     shot_pool: Vec<Snapshot>,
     pub window: Arc<Window>,
     pub renderer: Renderer,
-    pub tabs: Tabs<TabContent>,
+    pub tabs: Session<Pane>,
     pub chrome: Chrome,
     /// The window was created transparent, so `window.opacity` can apply.
     pub transparent: bool,
@@ -382,7 +355,7 @@ impl WindowState {
             shot_pool: Vec::new(),
             window,
             renderer,
-            tabs: Tabs::new(TabContent::new(first)),
+            tabs: Session::new(first),
             chrome,
             transparent,
             modifiers: Modifiers::default(),
@@ -413,17 +386,17 @@ impl WindowState {
         }
     }
 
-    pub fn content(&self) -> &TabContent {
+    pub fn content(&self) -> &TabContent<Pane> {
         &self.tabs.active().content
     }
 
-    pub fn content_mut(&mut self) -> &mut TabContent {
+    pub fn content_mut(&mut self) -> &mut TabContent<Pane> {
         &mut self.tabs.active_mut().content
     }
 
     /// The panes of all tabs.
     pub fn panes(&self) -> impl Iterator<Item = &Pane> {
-        self.tabs.iter().flat_map(|tab| &tab.content.panes)
+        self.tabs.iter().flat_map(|tab| tab.content.panes())
     }
 
     /// A pane of any tab.
@@ -855,7 +828,6 @@ impl WindowState {
     /// Pane layout of the active tab.
     pub fn layout(&self, config: &Config) -> Layout {
         self.content()
-            .tree
             .layout(self.terminal_area(config), self.divider_width())
     }
 
@@ -924,7 +896,7 @@ impl WindowState {
     /// would schedule yet another refresh, tab after tab.
     pub fn invalidate_titles(&mut self) {
         for tab in self.tabs.iter_mut() {
-            for pane in &mut tab.content.panes {
+            for pane in tab.content.panes_mut() {
                 pane.title_cache = None;
             }
         }
@@ -942,7 +914,7 @@ impl WindowState {
         let cell = self.renderer.cell_metrics();
         for tab in self.tabs.iter_mut() {
             let content = &mut tab.content;
-            let layout = content.tree.layout(area, gap);
+            let layout = content.layout(area, gap);
             for (id, rect) in layout.panes {
                 if let Some(pane) = content.pane_mut(id) {
                     pane.resize(grid_size(rect, padding, cell));
@@ -971,7 +943,7 @@ impl WindowState {
         let Some(bar) = &self.search else {
             return false;
         };
-        let rect = self.layout(config).rect(self.content().focused);
+        let rect = self.layout(config).rect(self.content().focused());
         rect.is_some_and(|rect| bar.contains(rect, self.ui_metrics(), pos.x as f32, pos.y as f32))
     }
 
@@ -1038,56 +1010,42 @@ impl WindowState {
         self.window.request_redraw();
     }
 
-    pub fn select_next_tab(&mut self) {
-        self.select_tab((self.tabs.active_index() + 1) % self.tabs.len());
+    pub fn select_next_tab(&mut self, config: &Config) {
+        self.select_tab(config, (self.tabs.active_index() + 1) % self.tabs.len());
     }
 
-    pub fn select_previous_tab(&mut self) {
+    pub fn select_previous_tab(&mut self, config: &Config) {
         let len = self.tabs.len();
-        self.select_tab((self.tabs.active_index() + len - 1) % len);
+        self.select_tab(config, (self.tabs.active_index() + len - 1) % len);
     }
 
     /// Move the focus to the pane next to the focused one.
     pub fn focus_neighbor(&mut self, config: &Config, direction: Direction) {
-        let focused = self.content().focused;
-        // A zoomed pane has no visible neighbors: find them in the split
-        // layout and leave zoom only if there is one.
-        let zoomed = self.content().tree.is_zoomed();
-        if zoomed {
-            self.content_mut().tree.toggle_zoom(focused);
-        }
-        match PaneTree::neighbor(focused, direction, &self.layout(config)) {
-            Some(id) => {
-                self.focus_pane(id);
-                if zoomed {
-                    self.resize_terms(config);
-                }
-            }
-            None if zoomed => self.content_mut().tree.toggle_zoom(focused),
-            None => {}
-        }
+        let area = self.terminal_area(config);
+        let change = self
+            .tabs
+            .focus_neighbor(direction, area, self.divider_width());
+        self.apply(config, change);
     }
 
     /// Show the focused pane alone, or return to the split layout.
     pub fn toggle_zoom(&mut self, config: &Config) {
-        let content = self.content_mut();
-        content.tree.toggle_zoom(content.focused);
-        self.resize_terms(config);
+        let change = self.tabs.toggle_zoom();
+        self.apply(config, change);
     }
 
     /// Grow or shrink the focused pane towards `direction`.
     pub fn resize_pane(&mut self, config: &Config, direction: Direction) {
-        let layout = self.layout(config);
         let cell = self.renderer.cell_metrics();
         let step = match direction {
             Direction::Left | Direction::Right => RESIZE_STEP_CELLS * cell.width,
             Direction::Up | Direction::Down => RESIZE_STEP_CELLS * cell.height,
         } as f32;
-        let content = self.content_mut();
-        content
-            .tree
-            .resize(content.focused, direction, step, &layout);
-        self.resize_terms(config);
+        let area = self.terminal_area(config);
+        let change = self
+            .tabs
+            .resize_focused(direction, step, area, self.divider_width());
+        self.apply(config, change);
     }
 
     /// Open the find bar. A selected piece of a line becomes the query.
@@ -1172,7 +1130,7 @@ impl WindowState {
         let content = &self.tabs.active().content;
         if self.pacing.tick(
             now,
-            content.focused,
+            content.focused(),
             || output_generation(content),
             &mut self.health,
         ) {
@@ -1195,38 +1153,77 @@ impl WindowState {
     }
 
     /// Switch tabs, telling applications that asked about focus changes.
-    pub fn select_tab(&mut self, index: usize) {
-        if index >= self.tabs.len() {
-            return;
-        }
-        if index != self.tabs.active_index() {
-            self.send_focus(false);
-            self.tabs.select(index);
-            self.attention_requested = false;
-            // A divider of the old tab can't be dragged on in the new one.
-            self.mouse.divider_drag = None;
-            self.send_focus(true);
-            self.reset_focus_state();
-        }
+    pub fn select_tab(&mut self, config: &Config, index: usize) {
+        let change = self.tabs.select_tab(index);
+        self.apply(config, change);
         self.reveal_active_tab();
     }
 
     /// Move keyboard focus to another pane of the active tab.
-    pub fn focus_pane(&mut self, id: PaneId) {
-        if id == self.content().focused || !self.content().contains(id) {
+    pub fn focus_pane(&mut self, config: &Config, id: PaneId) {
+        let change = self.tabs.focus(id);
+        self.apply(config, change);
+    }
+
+    /// Apply what a session operation changed. Rules: attention is reset
+    /// iff the active tab changed; a divider drag ends iff the active tab or
+    /// its panes changed; tab-index state (tab menu, hovered bar item, tab
+    /// drag) is dropped iff tabs were opened or closed.
+    pub fn apply(&mut self, config: &Config, change: Change<Pane>) {
+        if change.is_empty() {
             return;
         }
-        self.send_focus(false);
-        self.content_mut().focused = id;
-        self.send_focus(true);
-        self.reset_focus_state();
+        let Change {
+            focus_out,
+            focus_in,
+            active_tab_changed,
+            tab_set_changed,
+            tabs_reordered,
+            panes_changed,
+            relayout,
+            closed,
+        } = change;
+        // Ends their shells.
+        drop(closed);
+        if let Some(id) = focus_out {
+            self.send_focus_to(id, false);
+        }
+        if let Some(id) = focus_in {
+            self.send_focus_to(id, true);
+            self.reset_focus_state();
+        }
+        if active_tab_changed {
+            self.attention_requested = false;
+        }
+        if active_tab_changed || panes_changed {
+            self.mouse.divider_drag = None;
+        }
+        if tab_set_changed {
+            self.close_tab_menu();
+            self.mouse.hovered_bar = None;
+            self.mouse.tab_drag = None;
+        }
+        if relayout {
+            self.resize_terms(config);
+        }
+        if active_tab_changed || tab_set_changed || tabs_reordered {
+            self.reveal_active_tab();
+        }
+        self.window.request_redraw();
     }
 
     /// Report focus in/out to the focused terminal if it enabled that mode.
     pub fn send_focus(&self, focused: bool) {
-        let term = self.term();
-        if self.focused && term.mode().contains(TermMode::FOCUS_IN_OUT) {
-            term.send(input::focus_report(focused));
+        self.send_focus_to(self.content().focused(), focused);
+    }
+
+    /// Report focus in/out to pane `id` of any tab if it enabled that mode.
+    fn send_focus_to(&self, id: PaneId, focused: bool) {
+        let Some(pane) = self.pane(id) else {
+            return;
+        };
+        if self.focused && pane.term.mode().contains(TermMode::FOCUS_IN_OUT) {
+            pane.term.send(input::focus_report(focused));
         }
     }
 }
@@ -1257,9 +1254,9 @@ fn window_size(
 
 /// The output generations of a tab's panes, summed: changes when any of
 /// them had output.
-fn output_generation(content: &TabContent) -> u64 {
+fn output_generation(content: &TabContent<Pane>) -> u64 {
     content
-        .panes
+        .panes()
         .iter()
         .fold(0, |sum, p| sum.wrapping_add(p.term.output_generation()))
 }

@@ -422,7 +422,7 @@ impl Core {
                 Ok(Reply::ok(json!({})))
             }
             Request::Paste { text } => {
-                let pane = state.content().focused;
+                let pane = state.content().focused();
                 self.paste(state, pane, text, PasteSource::Clipboard);
                 Ok(Reply::ok(json!({})))
             }
@@ -487,9 +487,9 @@ impl Core {
         let now = Instant::now();
         let mut tabs = Vec::new();
         for (index, tab) in state.tabs.iter_mut().enumerate() {
-            let focused = tab.content.focused;
+            let focused = tab.content.focused();
             let mut panes = Vec::new();
-            for pane in &mut tab.content.panes {
+            for pane in tab.content.panes_mut() {
                 let rect = (index == active)
                     .then(|| layout.rect(pane.id))
                     .flatten()
@@ -660,7 +660,7 @@ impl Core {
         match (mouse.x, mouse.y, mouse.column, mouse.line) {
             (Some(x), Some(y), None, None) => Ok(Some(PhysicalPosition::new(x, y))),
             (None, None, Some(column), Some(line)) => {
-                let id = mouse.pane.map_or(state.content().focused, PaneId);
+                let id = mouse.pane.map_or(state.content().focused(), PaneId);
                 let rect = state
                     .layout(&self.config)
                     .rect(id)

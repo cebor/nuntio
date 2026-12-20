@@ -200,16 +200,16 @@ impl Core {
             }
             Action::EnableTouchIdSudo => self.enable_touch_id_sudo(state),
             Action::CloseTab => {
-                let id = state.content().focused;
+                let id = state.content().focused();
                 self.request_close(state, CloseTarget::Tab(id));
             }
             Action::ClosePane => {
-                let id = state.content().focused;
+                let id = state.content().focused();
                 self.request_close(state, CloseTarget::Pane(id));
             }
-            Action::NextTab => state.select_next_tab(),
-            Action::PreviousTab => state.select_previous_tab(),
-            Action::SelectTab(index) => state.select_tab(index),
+            Action::NextTab => state.select_next_tab(&self.config),
+            Action::PreviousTab => state.select_previous_tab(&self.config),
+            Action::SelectTab(index) => state.select_tab(&self.config, index),
             Action::ReloadConfig => self.reload_config(Some(state)),
             Action::SplitVertical => self.split(state, Axis::Vertical),
             Action::SplitHorizontal => self.split(state, Axis::Horizontal),
@@ -347,7 +347,7 @@ impl Core {
     fn paste_clipboard(&mut self, state: &mut WindowState) {
         // Files and images can't go into the find bar.
         let rich = state.search.is_none();
-        self.request_paste(state.content().focused, PasteSource::Clipboard, rich);
+        self.request_paste(state.content().focused(), PasteSource::Clipboard, rich);
     }
 
     /// Put what a worker thread read from the clipboard where it was asked
@@ -359,7 +359,7 @@ impl Core {
             content,
         } = paste;
         let alive = state.pane(pane).is_some();
-        let focused = state.content().focused == pane;
+        let focused = state.content().focused() == pane;
         let search_open = state.search.is_some();
         match content {
             Pasted::Nothing => {}
@@ -472,7 +472,7 @@ impl Core {
         if let Some(pos) = cursor_position(&state.window).or(state.mouse.position)
             && let Some(id) = state.pane_at(&self.config, pos)
         {
-            state.focus_pane(id);
+            state.focus_pane(&self.config, id);
         }
         let pane = state.content().focused_pane();
         let word = path_word(&path.to_string_lossy(), pane.path_syntax());
@@ -783,7 +783,7 @@ impl Core {
         let Some(id) = state.pane_at(&self.config, pos) else {
             return;
         };
-        state.focus_pane(id);
+        state.focus_pane(&self.config, id);
         let point = state.cell_at(&self.config, pos);
         // Application mouse mode: forward presses and matching releases.
         if state.reports_mouse(state.term().mode()) {
@@ -939,7 +939,7 @@ impl Core {
     fn press_tab_bar(&mut self, state: &mut WindowState, hit: BarHit, pos: PhysicalPosition<f64>) {
         match hit {
             BarHit::Tab(index) => {
-                state.select_tab(index);
+                state.select_tab(&self.config, index);
                 state.mouse.tab_drag = Some(TabDrag {
                     index,
                     press_x: pos.x,
@@ -1029,7 +1029,7 @@ impl Core {
             state.window.request_redraw();
         }
         if let Some(drag) = state.mouse.tab_drag {
-            state.drag_tab(drag, bar.as_ref(), pos);
+            state.drag_tab(&self.config, drag, bar.as_ref(), pos);
         } else if state.mouse.selecting {
             state.extend_selection(&self.config, pos);
         } else if in_terminal {

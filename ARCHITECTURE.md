@@ -153,9 +153,9 @@ Only the main thread touches the window, the `Renderer` (which holds `Rc` and is
 
 `App { core: Core, state: Option<WindowState> }` ([`crates/nuntio/src/app.rs`](crates/nuntio/src/app.rs)). `WindowState` is created in `resumed()` by `Core::create_window`.
 
-The split exists so handlers can borrow both halves at once. `Core` holds everything that isn't window state: config, themes, palette, bindings, banner, services, clipboard, pending close and paste, the pane id counter and the startup args. `WindowState` ([`crates/nuntio/src/window.rs`](crates/nuntio/src/window.rs)) holds the window, the renderer, `Tabs<TabContent>`, chrome, mouse/IME/menu/find-bar state, timers and the `shot_pool`.
+The split exists so handlers can borrow both halves at once. `Core` holds everything that isn't window state: config, themes, palette, bindings, banner, services, clipboard, pending close and paste, the pane id counter and the startup args. `WindowState` ([`crates/nuntio/src/window.rs`](crates/nuntio/src/window.rs)) holds the window, the renderer, `Session<Pane>`, chrome, mouse/IME/menu/find-bar state, timers and the `shot_pool`.
 
-Ownership: `Tabs<TabContent>` → `TabContent { tree: PaneTree, panes: Vec<Pane>, focused }` → `Pane { id, term: TermHandle, … }`.
+Ownership: `Session<Pane>` ([`session.rs`](crates/nuntio/src/session.rs)) → `Tabs<TabContent<Pane>>` → `TabContent { tree: PaneTree, panes: Vec<Pane>, focused }` (private: the tree's leaves are the panes, the focused pane is one of them) → `Pane { id, term: TermHandle, … }`. Every session operation (open, split, close, select, move, focus, zoom, resize) returns a `Change`, which `WindowState::apply` turns into effects: focus reports, refitting the terminals, dropping drag, hover and menu state that no longer fits.
 
 `PaneTree` ([`crates/nuntio/src/pane_tree.rs`](crates/nuntio/src/pane_tree.rs)):
 
@@ -288,7 +288,7 @@ Splits always inherit; tabs inherit only with `tabs.inherit_directory`.
 
 Close:
 
-1. `TermEvent::Exit` → `close_pane` → `PaneTree::remove` → `close_tab` when the tree is empty → exit on the last tab.
+1. `TermEvent::Exit` → `close_pane` → `Session::close_pane` (`PaneTree::remove`, the tab closes with its last pane) → `Closed::LastTab` exits on the last tab.
 2. Dropping a `TermHandle` sends `Msg::Shutdown` and doesn't join the thread.
 3. In `IoLoop`, `Backend` is the last field, because dropping the PTY can block until the child exits; the grid and images are freed first.
 4. `ExitGuard` closes the pane even when the PTY thread panics.

@@ -22,6 +22,7 @@ mod pane_tree;
 mod pasted_images;
 mod render_health;
 mod search_bar;
+mod session;
 mod shell_words;
 mod shells;
 mod status_bar;

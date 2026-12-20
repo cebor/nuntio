@@ -265,7 +265,7 @@ impl Core {
     fn mux_tab(&self, state: &WindowState, wanted: &MuxPane) -> Option<usize> {
         state.tabs.position(|content| {
             content
-                .panes
+                .panes()
                 .iter()
                 .any(|p| pane_mux(p, &self.config).as_ref() == Some(wanted))
         })
@@ -287,7 +287,7 @@ impl Core {
             session,
         };
         if let Some(index) = self.mux_tab(state, &wanted) {
-            state.select_tab(index);
+            state.select_tab(&self.config, index);
             state.close_menu();
             return;
         }

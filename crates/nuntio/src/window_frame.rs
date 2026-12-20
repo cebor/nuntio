@@ -138,7 +138,7 @@ impl WindowState {
     /// Snapshots of the active tab's visible panes, with search matches,
     /// the hovered link and the cursor as they are shown.
     fn pane_shots(&mut self, config: &Config, layout: &Layout) -> Vec<PaneShot> {
-        let focused_id = self.content().focused;
+        let focused_id = self.content().focused();
         let mut shots = Vec::with_capacity(layout.panes.len());
         for &(id, rect) in &layout.panes {
             let Some(pane) = self.tabs.active().content.pane(id) else {
@@ -207,7 +207,7 @@ impl WindowState {
         }
 
         if let Some(bar) = &self.search
-            && let Some(rect) = layout.rect(self.content().focused)
+            && let Some(rect) = layout.rect(self.content().focused())
         {
             overlay.add(bar.draw(rect, metrics, palette));
         }
@@ -260,7 +260,7 @@ impl WindowState {
             .enumerate()
             .filter(|&(i, _)| bar_visible || i == active)
             .map(|(i, tab)| {
-                let focused = tab.content.focused;
+                let focused = tab.content.focused();
                 let (title, expiry) = match tab.content.pane_mut(focused) {
                     Some(pane) => pane.cached_title(config.tabs.title, now),
                     None => (String::new(), None),
@@ -270,7 +270,7 @@ impl WindowState {
                 }
                 let agent = tab
                     .content
-                    .panes
+                    .panes()
                     .iter()
                     .filter(|_| !self.agent_status.is_empty())
                     .filter_map(|pane| {

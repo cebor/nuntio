@@ -11,9 +11,10 @@ use super::{Confirmation, Core, Exit, INITIAL_GRID, Startup, term_options};
 use crate::banner::{Banner, Severity, Topic};
 use crate::event::{PaneId, UserEvent};
 use crate::pane_tree::Axis;
+use crate::session::Closed;
 use crate::shells::{self, Launch, ShellChoice};
 use crate::tabs::Placement;
-use crate::window::{Pane, TabContent, WindowState};
+use crate::window::{Pane, WindowState};
 use crate::wsl::Distro;
 
 /// The Windows path of nuntio-wsl for a pane that runs `shell` in WSL, if
@@ -378,15 +379,10 @@ impl Core {
     ) -> Option<PaneId> {
         let pane = self.spawn_reported(dir, launch, state.grid())?;
         let id = pane.id;
-        state.send_focus(false);
-        state.tabs.open(TabContent::new(pane), placement);
-        state.close_tab_menu();
-        state.attention_requested = false;
-        state.pacing.hold_reveal(id, Instant::now());
-        state.reset_focus_state();
         // The first extra tab may show the tab bar and shrink the grid.
-        state.resize_terms(&self.config);
-        state.window.request_redraw();
+        let change = state.tabs.open_tab(pane, placement);
+        state.pacing.hold_reveal(id, Instant::now());
+        state.apply(&self.config, change);
         Some(id)
     }
 
@@ -412,69 +408,32 @@ impl Core {
             return;
         };
         let new = pane.id;
-        let content = state.content_mut();
-        let target = content.focused;
-        if !content.tree.split(target, new, axis) {
-            // Dropping the pane ends its shell.
-            tracing::error!("focused pane {target:?} is not in the split tree");
-            return;
-        }
-        content.panes.push(pane);
-        state.focus_pane(new);
+        let change = state.tabs.split(pane, axis);
         state.pacing.hold_reveal(new, Instant::now());
-        state.resize_terms(&self.config);
+        state.apply(&self.config, change);
     }
 
     // ----- Closing -------------------------------------------------------------
 
     /// Close a pane; closing a tab's last pane closes the tab.
     pub(super) fn close_pane(&mut self, state: &mut WindowState, id: PaneId) {
-        let Some(index) = state.tabs.position(|c| c.contains(id)) else {
-            return;
-        };
-        let active = index == state.tabs.active_index();
-        let Some(tab) = state.tabs.get_mut(index) else {
-            return;
-        };
-        let content = &mut tab.content;
-        let Some(next) = content.tree.remove(id) else {
-            // The tab's last pane.
-            self.close_tab(state, index);
-            return;
-        };
-        let was_focused = content.focused == id;
-        content.panes.retain(|p| p.id != id);
-        if was_focused {
-            content.focused = next;
-            if active {
-                state.send_focus(true);
-                state.reset_focus_state();
-            }
-        }
-        state.mouse.divider_drag = None;
-        state.resize_terms(&self.config);
-        state.window.request_redraw();
+        let closed = state.tabs.close_pane(id);
+        self.closed(state, closed);
     }
 
     /// Close a tab; closing the last one quits.
     fn close_tab(&mut self, state: &mut WindowState, index: usize) {
-        if state.tabs.len() == 1 {
-            self.quit(Exit::Quit);
-            return;
+        let closed = state.tabs.close_tab(index);
+        self.closed(state, closed);
+    }
+
+    /// Carry out what closing a pane or tab did.
+    fn closed(&mut self, state: &mut WindowState, closed: Closed<Pane>) {
+        match closed {
+            Closed::Unknown => {}
+            Closed::LastTab => self.quit(Exit::Quit),
+            Closed::Done(change) => state.apply(&self.config, change),
         }
-        let was_active = index == state.tabs.active_index();
-        state.tabs.close(index);
-        state.close_tab_menu();
-        if was_active {
-            state.attention_requested = false;
-            state.send_focus(true);
-            state.reset_focus_state();
-        }
-        state.mouse.hovered_bar = None;
-        state.mouse.tab_drag = None;
-        state.mouse.divider_drag = None;
-        state.resize_terms(&self.config);
-        state.window.request_redraw();
     }
 
     /// Close what the user asked to close, unless programs run there and
@@ -497,7 +456,11 @@ impl Core {
 
     /// Close the tab at `index`, as `request_close` does.
     pub(super) fn request_close_tab(&mut self, state: &mut WindowState, index: usize) {
-        let id = state.tabs.iter().nth(index).map(|tab| tab.content.focused);
+        let id = state
+            .tabs
+            .iter()
+            .nth(index)
+            .map(|tab| tab.content.focused());
         if let Some(id) = id {
             self.request_close(state, CloseTarget::Tab(id));
         }
@@ -516,7 +479,7 @@ impl Core {
             CloseTarget::Window | CloseTarget::Restart => state.panes().collect(),
             CloseTarget::Tab(id) => tabs
                 .filter(|c| c.contains(id))
-                .flat_map(|c| &c.panes)
+                .flat_map(|c| c.panes())
                 .collect(),
             CloseTarget::Pane(id) => tabs.filter_map(|c| c.pane(id)).collect(),
         };

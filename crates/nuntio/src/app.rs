@@ -1053,7 +1053,7 @@ impl Core {
         let now = Instant::now();
         if state
             .pacing
-            .gate(now, state.content().focused, &state.health)
+            .gate(now, state.content().focused(), &state.health)
             != Gate::Draw
         {
             return;
@@ -1362,7 +1362,7 @@ fn set_pane_title(
     let Some(tab) = state.tabs.get_mut(index) else {
         return;
     };
-    let focused = tab.content.focused;
+    let focused = tab.content.focused();
     let Some(p) = tab.content.pane_mut(pane) else {
         return;
     };
