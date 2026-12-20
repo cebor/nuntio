@@ -15,10 +15,10 @@ use crate::event::{PaneId, UserEvent};
 use crate::input;
 use crate::menu::{MenuEntry, MenuKind, MenuSection};
 use crate::mux::agents::{AgentsUpdate, SessionKey};
+use crate::mux::client::{attach_argv, herdr_remote_argv, tmux_session_argv};
 use crate::mux::entries::{self, MuxEntry, remote_session};
 use crate::mux::herdr::{self, Agent, summary};
 use crate::mux::keys::MuxAction;
-use crate::mux::launch;
 use crate::mux::project::last_component;
 use crate::mux::resolve::resolve;
 use crate::mux::service::{
@@ -198,7 +198,7 @@ impl Core {
                 let Some(program) = snapshot.program(tool, &target) else {
                     return;
                 };
-                let argv = launch::owned(launch::attach(tool, program, session.as_deref()));
+                let argv = attach_argv(tool, program, session.as_deref());
                 MuxOpen {
                     tool,
                     target,
@@ -211,11 +211,7 @@ impl Core {
                 let Some(program) = snapshot.program(Tool::Herdr, &Target::Local) else {
                     return;
                 };
-                let argv = launch::owned(launch::herdr_remote(
-                    program,
-                    &machine.target,
-                    &machine.session,
-                ));
+                let argv = herdr_remote_argv(program, &machine.target, &machine.session);
                 MuxOpen {
                     tool: Tool::Herdr,
                     target: Target::Local,
@@ -228,7 +224,7 @@ impl Core {
                 let Some(program) = snapshot.program(Tool::Tmux, &target) else {
                     return;
                 };
-                let argv = launch::owned(launch::tmux_new_session(program, &name, Some(&dir)));
+                let argv = tmux_session_argv(program, &name, Some(&dir));
                 MuxOpen {
                     tool: Tool::Tmux,
                     argv,
@@ -328,13 +324,13 @@ impl Core {
             return None;
         };
         let (argv, session) = match tool {
-            Tool::Herdr => (launch::herdr(&program, None), None),
+            Tool::Herdr => (attach_argv(Tool::Herdr, &program, None), None),
             Tool::Tmux => (
-                launch::tmux_new_session(&program, STARTUP_TMUX_SESSION, None),
+                tmux_session_argv(&program, STARTUP_TMUX_SESSION, None),
                 Some(STARTUP_TMUX_SESSION.to_owned()),
             ),
         };
-        let launch = mux_launch(tool, &target, &launch::owned(argv))?;
+        let launch = mux_launch(tool, &target, &argv)?;
         Some((
             launch,
             MuxPane {
@@ -488,7 +484,7 @@ impl Core {
         let Some(agent) = self.mux.agent_choices.get(index).cloned() else {
             return;
         };
-        let argv = launch::owned(launch::herdr(&agent.program, agent.key.session.as_deref()));
+        let argv = attach_argv(Tool::Herdr, &agent.program, agent.key.session.as_deref());
         self.open_mux(
             state,
             MuxOpen {

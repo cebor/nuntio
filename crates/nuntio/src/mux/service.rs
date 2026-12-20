@@ -10,13 +10,12 @@ use nuntio_config::Config;
 use winit::event_loop::EventLoopProxy;
 
 use super::agents::{Endpoint, Monitor, SessionKey};
-use super::herdr::{self, Agent, HerdrSession, Machine};
-use super::keys::{self, Bindings};
-use super::launch;
+use super::client::{Client, Process, git_toplevel};
+use super::herdr::{Agent, HerdrSession, Machine};
+use super::keys::Bindings;
 use super::project::{TmuxProjectSession, project_name, tmux_project};
 use super::resolve::resolve;
-use super::run::run;
-use super::tmux::{self, TmuxSession};
+use super::tmux::TmuxSession;
 use super::{Target, Tool};
 use crate::event::UserEvent;
 use crate::wsl::Distro;
@@ -25,10 +24,6 @@ use crate::wsl::Distro;
 const POLL: Duration = Duration::from_secs(60);
 /// How long the programs found stay valid.
 const RESOLVE_AGE: Duration = Duration::from_secs(60);
-/// How long a multiplexer command may take.
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long `git` may take to find the repository.
-const GIT_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// What the service looks for; `None` turns a tool off.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -255,12 +250,8 @@ impl Worker {
             Request::Refresh { project } => self.refresh(project),
             Request::OpenProject(entry) => self.open_project(entry),
             Request::FocusAgent(agent) => {
-                let argv = launch::herdr_focus_agent(
-                    &agent.program,
-                    agent.key.session.as_deref(),
-                    &agent.pane_id,
-                );
-                run(&agent.key.target, argv[0], &argv[1..], COMMAND_TIMEOUT);
+                Client::new(&Process, &agent.key.target, &agent.program)
+                    .herdr_focus_agent(agent.key.session.as_deref(), &agent.pane_id);
             }
         }
     }
@@ -294,14 +285,16 @@ impl Worker {
             let previous = self.snapshot.target(&target);
             let herdr = programs.get(&Tool::Herdr).map(|program| {
                 herdr_state(
-                    &target,
-                    program,
+                    &Client::new(&Process, &target, program),
                     menu,
                     previous.and_then(|p| p.herdr.as_ref()),
                 )
             });
             let tmux = programs.get(&Tool::Tmux).map(|program| {
-                tmux_state(&target, program, previous.and_then(|p| p.tmux.as_ref()))
+                tmux_state(
+                    &Client::new(&Process, &target, program),
+                    previous.and_then(|p| p.tmux.as_ref()),
+                )
             });
             if herdr.is_some() || tmux.is_some() {
                 targets.push(TargetState {
@@ -323,21 +316,15 @@ impl Worker {
 
     fn project(&self, wanted: &ProjectDir) -> Project {
         let target = &wanted.target;
-        let dir = run(
-            target,
-            "git",
-            &["-C", &wanted.dir, "rev-parse", "--show-toplevel"],
-            GIT_TIMEOUT,
-        )
-        .map(|out| out.trim().to_owned())
-        .filter(|out| !out.is_empty())
-        .unwrap_or_else(|| wanted.dir.clone());
+        let dir = git_toplevel(&Process, target, &wanted.dir).unwrap_or_else(|| wanted.dir.clone());
         let name = project_name(&dir);
         let state = self.snapshot.target(target);
         let herdr_workspace = state
             .and_then(|s| s.herdr.as_ref())
             .filter(|h| h.sessions.iter().any(|s| s.default && s.running))
-            .and_then(|h| herdr_workspace(target, &h.program, &dir, &name));
+            .and_then(|h| {
+                Client::new(&Process, target, &h.program).herdr_workspace_for(&dir, &name)
+            });
         let tmux_session = state
             .and_then(|s| s.tmux.as_ref())
             .map(|t| tmux_project(&t.sessions, &dir));
@@ -351,35 +338,12 @@ impl Worker {
     }
 
     fn open_project(&mut self, entry: ProjectEntry) {
-        let program = entry.program.as_str();
+        let client = Client::new(&Process, &entry.target, &entry.program);
         match &entry.workspace {
-            Some(id) => {
-                run(
-                    &entry.target,
-                    program,
-                    &["workspace", "focus", id],
-                    COMMAND_TIMEOUT,
-                );
-            }
+            Some(id) => client.herdr_focus_workspace(id),
             None => {
-                let created = run(
-                    &entry.target,
-                    program,
-                    &[
-                        "workspace",
-                        "create",
-                        "--cwd",
-                        &entry.dir,
-                        "--label",
-                        &entry.name,
-                        "--focus",
-                    ],
-                    COMMAND_TIMEOUT,
-                );
-                tracing::debug!(
-                    workspace = ?created.as_deref().and_then(herdr::parse_created_workspace),
-                    "created herdr workspace"
-                );
+                let created = client.herdr_create_workspace(&entry.dir, &entry.name);
+                tracing::debug!(workspace = ?created, "created herdr workspace");
             }
         }
         let _ = self.proxy.send_event(UserEvent::MuxOpen(MuxOpen {
@@ -419,72 +383,38 @@ impl Worker {
     }
 }
 
-fn herdr_state(
-    target: &Target,
-    program: &str,
-    menu: bool,
-    previous: Option<&HerdrState>,
-) -> HerdrState {
-    let sessions = run(
-        target,
-        program,
-        &["session", "list", "--json"],
-        COMMAND_TIMEOUT,
-    )
-    .map(|out| herdr::parse_sessions(&out))
-    .unwrap_or_default();
-    let machines = if *target == Target::Local {
-        run(
-            target,
-            program,
-            &["machine", "list", "--json"],
-            COMMAND_TIMEOUT,
-        )
-        .map(|out| herdr::parse_machines(&out))
-        .unwrap_or_default()
+fn herdr_state(client: &Client, menu: bool, previous: Option<&HerdrState>) -> HerdrState {
+    let sessions = client.herdr_sessions();
+    let machines = if *client.target() == Target::Local {
+        client.herdr_machines()
     } else {
         Vec::new()
     };
     let machine_agents = if menu {
-        machine_agents(target, program, &machines)
+        machine_agents(client, &machines)
     } else {
         previous
             .map(|p| p.machine_agents.clone())
             .unwrap_or_default()
     };
-    let bindings = herdr_config(target)
-        .map(|text| keys::herdr_bindings(&text))
-        .unwrap_or_else(Bindings::herdr_defaults);
     HerdrState {
-        program: program.to_owned(),
+        program: client.program().to_owned(),
         sessions,
         machines,
         machine_agents,
-        bindings,
+        bindings: client.herdr_bindings(),
     }
 }
 
 /// The agents of each saved machine, asked in parallel.
-fn machine_agents(
-    target: &Target,
-    program: &str,
-    machines: &[Machine],
-) -> HashMap<String, Vec<Agent>> {
+fn machine_agents(client: &Client, machines: &[Machine]) -> HashMap<String, Vec<Agent>> {
     std::thread::scope(|scope| {
         let asks: Vec<_> = machines
             .iter()
             .map(|machine| {
-                let id = machine.id.clone();
                 scope.spawn(move || {
-                    let agents = run(
-                        target,
-                        program,
-                        &["--machine", &id, "agent", "list"],
-                        COMMAND_TIMEOUT,
-                    )
-                    .map(|out| herdr::parse_agents(&out))
-                    .unwrap_or_default();
-                    (id, agents)
+                    let agents = client.herdr_machine_agents(&machine.id);
+                    (machine.id.clone(), agents)
                 })
             })
             .collect();
@@ -492,89 +422,50 @@ fn machine_agents(
     })
 }
 
-/// The text of herdr's config file in `target`.
-fn herdr_config(target: &Target) -> Option<String> {
-    match target {
-        Target::Local => {
-            let path = if cfg!(windows) {
-                dirs::config_dir()?.join("herdr").join("config.toml")
-            } else {
-                dirs::home_dir()?
-                    .join(".config")
-                    .join("herdr")
-                    .join("config.toml")
-            };
-            std::fs::read_to_string(path).ok()
-        }
-        Target::Wsl(_) => run(
-            target,
-            "sh",
-            &["-c", r#"cat "$HOME/.config/herdr/config.toml""#],
-            COMMAND_TIMEOUT,
-        ),
-    }
-}
-
-/// The workspace of the default session that works in `dir`: one with a
-/// pane there, otherwise one labeled `name`.
-fn herdr_workspace(target: &Target, program: &str, dir: &str, name: &str) -> Option<String> {
-    let inside = |cwd: &str| {
-        let dir = dir.trim_end_matches('/');
-        cwd == dir
-            || cwd
-                .strip_prefix(dir)
-                .is_some_and(|rest| rest.starts_with('/'))
-    };
-    if let Some(out) = run(target, program, &["pane", "list"], COMMAND_TIMEOUT)
-        && let Some((id, _)) = herdr::parse_pane_workspaces(&out)
-            .into_iter()
-            .find(|(_, cwd)| inside(cwd))
-    {
-        return Some(id);
-    }
-    let out = run(target, program, &["workspace", "list"], COMMAND_TIMEOUT)?;
-    herdr::parse_workspaces(&out)
-        .into_iter()
-        .find(|(_, label)| label == name)
-        .map(|(id, _)| id)
-}
-
-fn tmux_state(target: &Target, program: &str, previous: Option<&TmuxState>) -> TmuxState {
-    let listed = run(
-        target,
-        program,
-        &["list-sessions", "-F", tmux::LIST_FORMAT],
-        COMMAND_TIMEOUT,
-    );
-    let Some(listed) = listed else {
+fn tmux_state(client: &Client, previous: Option<&TmuxState>) -> TmuxState {
+    let program = client.program().to_owned();
+    let Some(sessions) = client.tmux_sessions() else {
         // No server: no sessions, and nothing to forward keys to.
         return TmuxState {
-            program: program.to_owned(),
+            program,
             sessions: Vec::new(),
             bindings: previous
                 .map(|p| p.bindings.clone())
                 .unwrap_or_else(Bindings::tmux_defaults),
         };
     };
-    let prefix = run(
-        target,
-        program,
-        &["show-options", "-gv", "prefix"],
-        COMMAND_TIMEOUT,
-    );
-    let list_keys = run(
-        target,
-        program,
-        &["list-keys", "-T", "prefix"],
-        COMMAND_TIMEOUT,
-    );
-    let bindings = match (prefix, list_keys) {
-        (Some(prefix), Some(list_keys)) => keys::tmux_bindings(prefix.trim(), &list_keys),
-        _ => Bindings::tmux_defaults(),
-    };
     TmuxState {
-        program: program.to_owned(),
-        sessions: tmux::parse_sessions(&listed),
-        bindings,
+        program,
+        sessions,
+        bindings: client
+            .tmux_bindings()
+            .unwrap_or_else(Bindings::tmux_defaults),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mux::client::Scripted;
+    use crate::mux::keys;
+
+    #[test]
+    fn tmux_state_without_server_keeps_previous_bindings() {
+        let target = Target::Wsl(Distro {
+            name: "d".into(),
+            user: None,
+        });
+        let custom = keys::tmux_bindings("C-a", "bind-key    -T prefix c       new-window\n");
+        let previous = TmuxState {
+            program: "tmux".into(),
+            sessions: Vec::new(),
+            bindings: custom.clone(),
+        };
+        let silent = Scripted::new();
+        let state = tmux_state(&Client::new(&silent, &target, "tmux"), Some(&previous));
+        assert!(state.sessions.is_empty());
+        assert_eq!(state.bindings, custom, "the server may only be stopped");
+        let state = tmux_state(&Client::new(&silent, &target, "tmux"), None);
+        assert_eq!(state.bindings, Bindings::tmux_defaults());
     }
 }

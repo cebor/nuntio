@@ -8,7 +8,7 @@ use crate::command::{no_window, output_within};
 
 /// `program` with `args` in `target`: here, or in a WSL distribution
 /// through `wsl.exe --exec`.
-pub fn command(target: &Target, program: &str, args: &[&str]) -> Command {
+fn command(target: &Target, program: &str, args: &[&str]) -> Command {
     let mut command = match target {
         Target::Local => {
             let mut command = Command::new(program);
