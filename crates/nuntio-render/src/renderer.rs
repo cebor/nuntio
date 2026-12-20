@@ -487,9 +487,11 @@ impl Renderer {
         true
     }
 
-    /// Draw a frame and present it. A frame that isn't presented (the
-    /// window is occluded, the surface or device is lost) uploads nothing.
-    pub fn render(&mut self, frame: &Frame) -> FrameStatus {
+    /// Draw a frame and present it; `pre_present` runs right before the
+    /// present (winit's `Window::pre_present_notify`). A frame that isn't
+    /// presented (the window is occluded, the surface or device is lost)
+    /// uploads nothing.
+    pub fn render(&mut self, frame: &Frame, pre_present: impl FnOnce()) -> FrameStatus {
         let surface_texture = match self.gpu.acquire() {
             Ok(texture) => texture,
             Err(status) => return status,
@@ -506,6 +508,7 @@ impl Renderer {
             });
         self.encode_pass(&mut encoder, &view, frame);
         self.gpu.queue.submit([encoder.finish()]);
+        pre_present();
         self.gpu.queue.present(surface_texture);
         self.gpu.presented();
         FrameStatus::Presented

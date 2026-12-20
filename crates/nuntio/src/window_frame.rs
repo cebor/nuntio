@@ -1,6 +1,7 @@
 //! Putting a frame together: the panes' snapshots, the tab and status
 //! bars, dividers, the find bar, the link hint and the banner.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use nuntio_config::Config;
@@ -55,13 +56,18 @@ impl WindowState {
     ) -> FrameStatus {
         #[cfg(windows)]
         let mut background = None;
+        let window = Arc::clone(&self.window);
         let status = self
             .with_frame(config, stats, banner, |renderer, frame| {
                 #[cfg(windows)]
                 {
                     background = Some(frame.background);
                 }
-                renderer.render(frame)
+                // On Wayland, the next redraw waits for the compositor's frame
+                // callback. Otherwise a resize drag outruns the compositor:
+                // GNOME sends the next size as soon as a frame is committed,
+                // the frames queue up and the window trails the pointer.
+                renderer.render(frame, || window.pre_present_notify())
             })
             .unwrap_or(FrameStatus::Skipped);
         // Only a window drawn through the DirectComposition layer gets the

@@ -12,7 +12,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -681,13 +681,14 @@ impl Core {
     pub(super) fn debug_redraw(&mut self, state: &mut WindowState) -> Option<FrameStatus> {
         let recording = self.debug.recording.as_mut()?;
         let room = recording.frames.len() < recording.max_frames;
+        let window = Arc::clone(&state.window);
         let (status, capture) = state
             .with_frame(
                 &self.config,
                 &self.stats,
                 self.banner.as_ref(),
                 |renderer, frame| {
-                    let status = renderer.render(frame);
+                    let status = renderer.render(frame, || window.pre_present_notify());
                     let capture = (room && status == FrameStatus::Presented)
                         .then(|| renderer.capture(frame))
                         .and_then(|capture| {
