@@ -325,6 +325,11 @@ fn describe_panic(
 
 fn run() -> Result<()> {
     let mut args = parse_args()?;
+    // Still before any thread exists.
+    #[cfg(target_os = "linux")]
+    {
+        args.startup.activation = app::Activation::take_from_env();
+    }
 
     let filter = match &args.log_level {
         Some(level) => EnvFilter::try_new(level)?,

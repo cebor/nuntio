@@ -309,6 +309,41 @@ pub struct Startup {
     /// Program and arguments to run instead of the shell; never empty.
     pub command: Option<Vec<String>>,
     pub working_directory: Option<PathBuf>,
+    /// The launcher's startup notification, used up by the window.
+    #[cfg(target_os = "linux")]
+    pub activation: Activation,
+}
+
+/// The tokens of the launcher's startup notification, per window system.
+/// The window hands its token back, which ends the notification (GNOME's
+/// busy cursor, which otherwise spins until it times out) and lets the
+/// window take the focus.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Default)]
+pub struct Activation {
+    /// `XDG_ACTIVATION_TOKEN`
+    wayland: Option<String>,
+    /// `DESKTOP_STARTUP_ID`
+    x11: Option<String>,
+}
+
+#[cfg(target_os = "linux")]
+impl Activation {
+    /// Take the tokens out of the environment: a token works once, and the
+    /// shells must not hand it on to the programs they start. Call it
+    /// before any thread exists.
+    pub fn take_from_env() -> Self {
+        let take = |name| {
+            let value = std::env::var(name).ok();
+            // SAFETY: no other thread exists yet (see above).
+            unsafe { std::env::remove_var(name) };
+            value
+        };
+        Self {
+            wayland: take("XDG_ACTIVATION_TOKEN"),
+            x11: take("DESKTOP_STARTUP_ID"),
+        }
+    }
 }
 
 pub struct App {
@@ -976,6 +1011,23 @@ impl Core {
 
     fn create_window(&mut self, event_loop: &ActiveEventLoop) -> Result<WindowState> {
         let (attrs, chrome) = chrome(event_loop, &self.config, self.window_attributes());
+        #[cfg(target_os = "linux")]
+        let attrs = {
+            use winit::platform::startup_notify::WindowAttributesExtStartupNotify;
+            use winit::platform::wayland::ActiveEventLoopExtWayland;
+            use winit::window::ActivationToken;
+
+            let activation = std::mem::take(&mut self.startup.activation);
+            let token = if event_loop.is_wayland() {
+                activation.wayland
+            } else {
+                activation.x11
+            };
+            match token {
+                Some(token) => attrs.with_activation_token(ActivationToken::from_raw(token)),
+                None => attrs,
+            }
+        };
         let transparent = wants_transparency(chrome, &self.config);
         let window = Arc::new(
             event_loop

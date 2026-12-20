@@ -167,6 +167,7 @@ impl Core {
         let Startup {
             command,
             working_directory,
+            ..
         } = std::mem::take(&mut self.startup);
         let (mut launch, mux) = match command {
             Some(argv) => (Launch::Command(argv), None),
