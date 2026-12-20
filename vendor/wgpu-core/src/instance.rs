@@ -1037,12 +1037,17 @@ impl Surface {
             // operations. For the same device, hold it across both calls.
             let result = {
                 match previous_device {
-                    Some(previous_device) if !Arc::ptr_eq(&previous_device, device) => {
+                    // nuntio: on Windows, the same device keeps its swapchain,
+                    // which the HAL resizes (`ResizeBuffers`, `oldSwapchain`)
+                    // instead of building a new one: ~10 ms per window resize
+                    // instead of ~120 ms. Elsewhere the stock path: under GNOME
+                    // (Wayland, Vulkan), a swapchain built over the old one lets
+                    // the window trail a resize drag.
+                    Some(previous_device)
+                        if cfg!(not(windows)) || !Arc::ptr_eq(&previous_device, device) =>
+                    {
                         unsafe { self.unconfigure_raw(&previous_device) };
                     }
-                    // nuntio: the same device keeps its swapchain, which the HAL
-                    // resizes (`ResizeBuffers`, `oldSwapchain`) instead of building
-                    // a new one: ~10 ms per window resize instead of ~120 ms.
                     _ => {}
                 }
                 let _command_indices = device.command_indices.write();

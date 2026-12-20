@@ -110,9 +110,10 @@ strip = "symbols"
 opt-level = 2
 
 # wgpu-core as wgpu 31 uses it, with one change in `Surface::configure`
-# (src/instance.rs): a surface reconfigured on the same device keeps its
-# swapchain, which the HAL resizes, instead of building a new one (~120 ms
-# per window resize on DX12 and Vulkan instead of ~10 ms). Remove once
+# (src/instance.rs): on Windows, a surface reconfigured on the same device
+# keeps its swapchain, which the HAL resizes, instead of building a new one
+# (~120 ms per window resize on DX12 and Vulkan instead of ~10 ms). Not on
+# Linux: under GNOME the window then trails a resize drag. Remove once
 # https://github.com/gfx-rs/wgpu/issues/11502 is fixed. The version must match
 # the wgpu-core in Cargo.lock, or cargo ignores the patch with a warning.
 [patch.crates-io]
