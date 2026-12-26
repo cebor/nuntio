@@ -23,6 +23,7 @@ use crate::menu::{Anchor, Menu, MenuEntry, MenuKind, MenuSection, UpdateStage, V
 use crate::mux::MuxPane;
 use crate::mux::agents::SessionKey;
 use crate::mux::herdr::AgentStatus;
+use crate::mux::session_lock::SessionLock;
 use crate::pane_tree::{Direction, Layout};
 use crate::render_health::RenderHealth;
 use crate::search_bar::SearchBar;
@@ -77,9 +78,12 @@ pub struct Pane {
     /// the shell at its prompt. Cleared when the shell is seen at its prompt.
     title_from_program: bool,
     /// The multiplexer session nuntio started in this pane from the shell
-    /// menu; `None` for any other pane (a multiplexer started by hand is
-    /// found by its process name, see `mux::pane_mux`).
+    /// menu or by `on_startup`; `None` for any other pane (a multiplexer
+    /// started by hand is found by its process name, see `mux::pane_mux`).
     pub mux: Option<MuxPane>,
+    /// Tells other windows that this pane shows the startup session.
+    #[allow(dead_code, reason = "held until dropped")]
+    pub session_lock: Option<SessionLock>,
     /// Current grid size, to skip redundant resizes.
     size: Option<TermSize>,
     /// When the grid size last changed.
@@ -141,6 +145,7 @@ impl Pane {
             resized: None,
             title_cache: None,
             mux: None,
+            session_lock: None,
         }
     }
 

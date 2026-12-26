@@ -589,7 +589,8 @@ pub static SETTINGS: &[Setting] = &[
         Section::Herdr,
         "On startup",
         Kind::Bool,
-        "Start nuntio in herdr's default session instead of the shell. \
+        "Start nuntio in herdr's default session instead of the shell, \
+         unless another nuntio window already shows it. \
          Needs `enabled`; wins over `tmux.on_startup`. Applies at the next start.",
     ),
     non_empty(setting(
@@ -626,7 +627,8 @@ pub static SETTINGS: &[Setting] = &[
         Section::Tmux,
         "On startup",
         Kind::Bool,
-        "Start nuntio in the tmux session `main`, created if needed, instead of the shell. \
+        "Start nuntio in the tmux session `main`, created if needed, instead of the shell, \
+         unless another nuntio window already shows it. \
          Needs `enabled`; `herdr.on_startup` wins. Applies at the next start.",
     ),
     non_empty(setting(

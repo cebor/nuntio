@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 /// nuntio's own folder in the user's cache directory (log, update state and
-/// lock); it is not created here.
+/// lock, session locks); it is not created here.
 pub fn cache_dir() -> Option<PathBuf> {
     Some(dirs::cache_dir()?.join("nuntio"))
 }

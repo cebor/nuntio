@@ -342,7 +342,7 @@ herdr sets the title of the terminal it runs in from its own `ui.window_title`, 
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `enabled` | bool | `false` | Offer herdr sessions in the shell menu and work with herdr running in a pane. |
-| `on_startup` | bool | `false` | Start nuntio in herdr's default session instead of the shell. Needs `enabled`; wins over `tmux.on_startup`. Applies at the next start. |
+| `on_startup` | bool | `false` | Start nuntio in herdr's default session instead of the shell, unless another nuntio window already shows it. Needs `enabled`; wins over `tmux.on_startup`. Applies at the next start. |
 | `program` | string | `"herdr"` | The herdr program: a name searched like a shell would, or an absolute path. WSL distributions always use `herdr` found inside them. |
 | `forward_actions` | bool | `true` | In a pane running herdr, new tab, split, close pane, focus, resize and zoom shortcuts act in herdr. |
 | `agent_banner` | bool | `false` | Show a banner at the bottom of the window when a herdr agent needs input while its tab is not in view or the window has no focus. |
@@ -354,7 +354,7 @@ With `enabled` on, the [shell menu](#profiles) gets a tmux section: running sess
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `enabled` | bool | `false` | Offer tmux sessions in the shell menu and work with tmux running in a pane. |
-| `on_startup` | bool | `false` | Start nuntio in the tmux session `main`, created if needed, instead of the shell. Needs `enabled`; `herdr.on_startup` wins. Applies at the next start. |
+| `on_startup` | bool | `false` | Start nuntio in the tmux session `main`, created if needed, instead of the shell, unless another nuntio window already shows it. Needs `enabled`; `herdr.on_startup` wins. Applies at the next start. |
 | `program` | string | `"tmux"` | The tmux program: a name searched like a shell would, or an absolute path. WSL distributions always use `tmux` found inside them. |
 | `forward_actions` | bool | `true` | In a pane running tmux, new tab, split, close pane, focus, resize and zoom shortcuts act in tmux. |
 

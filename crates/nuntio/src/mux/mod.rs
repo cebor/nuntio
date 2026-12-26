@@ -10,6 +10,7 @@ pub mod project;
 pub mod resolve;
 pub mod run;
 pub mod service;
+pub mod session_lock;
 pub mod tmux;
 
 use nuntio_config::Config;
@@ -20,6 +21,10 @@ use self::herdr::AgentStatus;
 use crate::style::{AGENT_BLOCKED, AGENT_DONE, AGENT_WORKING};
 use crate::window::Pane;
 use crate::wsl::Distro;
+
+/// The tmux session the first pane attaches to (or creates) with
+/// `tmux.on_startup`.
+const STARTUP_TMUX_SESSION: &str = "main";
 
 /// Variables that tell herdr and tmux they run inside themselves.
 const INHERITED_ENV: [&str; 9] = [
@@ -140,6 +145,20 @@ pub struct MuxPane {
 }
 
 impl MuxPane {
+    /// The session `on_startup` opens with `tool` in `target`: herdr's
+    /// default one, tmux's `main`.
+    pub fn startup(tool: Tool, target: Target) -> Self {
+        let session = match tool {
+            Tool::Herdr => None,
+            Tool::Tmux => Some(STARTUP_TMUX_SESSION.to_owned()),
+        };
+        Self {
+            tool,
+            target,
+            session,
+        }
+    }
+
     /// The herdr session this pane shows; `None` for other tools.
     pub fn agent_key(&self) -> Option<SessionKey> {
         (self.tool == Tool::Herdr).then(|| SessionKey {

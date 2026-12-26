@@ -162,7 +162,8 @@ impl Core {
     }
 
     /// The first pane, as the command line asks for it, otherwise the
-    /// multiplexer `on_startup` asks for, otherwise the shell.
+    /// multiplexer `on_startup` asks for unless another window shows that
+    /// session, otherwise the shell.
     pub(super) fn spawn_first_pane(&mut self) -> Result<Pane> {
         let Startup {
             command,
@@ -172,7 +173,7 @@ impl Core {
         let (mut launch, mux) = match command {
             Some(argv) => (Launch::Command(argv), None),
             None => match self.startup_mux() {
-                Some((launch, mux)) => (launch, Some(mux)),
+                Some((launch, mux, lock)) => (launch, Some((mux, lock))),
                 None => (self.default_launch(), None),
             },
         };
@@ -182,10 +183,11 @@ impl Core {
             None => self.configured_dir(launch.distro().as_ref()),
         };
         let dir = first_pane_dir(asked, dir, dirs::home_dir());
-        if let Some(mux) = mux {
+        if let Some((mux, lock)) = mux {
             match self.spawn_pane(dir.clone(), launch, INITIAL_GRID) {
                 Ok(mut pane) => {
                     pane.mux = Some(mux);
+                    pane.session_lock = lock;
                     return Ok(pane);
                 }
                 Err(err) => {

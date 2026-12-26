@@ -24,6 +24,7 @@ use crate::mux::resolve::resolve;
 use crate::mux::service::{
     AgentRef, MuxOpen, MuxService, MuxSettings, MuxSnapshot, ProjectDir, Request,
 };
+use crate::mux::session_lock::{self, Claim, SessionLock};
 use crate::mux::{MuxPane, Target, Tool, agent_color, pane_mux};
 use crate::shells::{Launch, ShellChoice};
 use crate::window::{self, WindowState};
@@ -42,10 +43,6 @@ pub(super) struct MuxState {
     /// them.
     agent_choices: Vec<AgentRef>,
 }
-
-/// The tmux session the first pane attaches to (or creates) with
-/// `tmux.on_startup`.
-const STARTUP_TMUX_SESSION: &str = "main";
 
 /// What a pane runs to start the client `argv` (never empty) of `tool` in
 /// `target`: the command here, or through the WSL shell machinery.
@@ -301,18 +298,34 @@ impl Core {
         if let Some(id) = self.new_tab_in(state, launch, placement, dir)
             && let Some(pane) = state.content_mut().pane_mut(id)
         {
+            let startup = MuxPane::startup(wanted.tool, wanted.target.clone());
+            pane.session_lock = (wanted == startup)
+                .then(|| session_lock::hold(&wanted))
+                .flatten();
             pane.mux = Some(wanted);
         }
     }
 
     /// The client the first pane runs instead of the shell (`on_startup`),
-    /// and the session it counts as. `None` when no tool asks for it, or
-    /// with a banner when the program isn't found.
-    pub(super) fn startup_mux(&mut self) -> Option<(Launch, MuxPane)> {
+    /// and the session it counts as with its lock. `None` when no tool asks
+    /// for it, another window shows the session, or (with a banner) the
+    /// program isn't found.
+    pub(super) fn startup_mux(&mut self) -> Option<(Launch, MuxPane, Option<SessionLock>)> {
         let tool = crate::mux::startup_tool(&self.config)?;
         let target = Target::of(self.default_launch().distro().as_ref());
+        let mux = MuxPane::startup(tool, target);
+        let lock = match session_lock::claim(&mux) {
+            Claim::Free(lock) => lock,
+            Claim::OpenElsewhere => {
+                tracing::info!(
+                    "{} is open in another window; starting the shell",
+                    tool.name()
+                );
+                return None;
+            }
+        };
         let configured = tool.config(&self.config).program;
-        let Some(program) = resolve(&target, &[(tool, configured)]).remove(&tool) else {
+        let Some(program) = resolve(&mux.target, &[(tool, configured)]).remove(&tool) else {
             self.notify(Banner::new(
                 Severity::Warning,
                 Topic::Shell,
@@ -323,22 +336,13 @@ impl Core {
             ));
             return None;
         };
-        let (argv, session) = match tool {
-            Tool::Herdr => (attach_argv(Tool::Herdr, &program, None), None),
-            Tool::Tmux => (
-                tmux_session_argv(&program, STARTUP_TMUX_SESSION, None),
-                Some(STARTUP_TMUX_SESSION.to_owned()),
-            ),
+        let argv = match (tool, mux.session.as_deref()) {
+            // Creates the session if it doesn't exist yet.
+            (Tool::Tmux, Some(session)) => tmux_session_argv(&program, session, None),
+            (_, session) => attach_argv(tool, &program, session),
         };
-        let launch = mux_launch(tool, &target, &argv)?;
-        Some((
-            launch,
-            MuxPane {
-                tool,
-                target,
-                session,
-            },
-        ))
+        let launch = mux_launch(tool, &mux.target, &argv)?;
+        Some((launch, mux, lock))
     }
 
     /// The agents of a herdr session changed.
